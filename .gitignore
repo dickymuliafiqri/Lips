@@ -1,0 +1,14 @@
+node_modules/
+dist/
+target/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
+app/gen/
+src-tauri/gen/
