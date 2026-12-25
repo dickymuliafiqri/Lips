@@ -12,3 +12,7 @@ Thumbs.db
 *.log
 app/gen/
 src-tauri/gen/
+
+# Tauri generated
+src-tauri/gen/
+
