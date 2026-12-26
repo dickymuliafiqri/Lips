@@ -691,3 +691,438 @@ pub async fn list_segments(db: State<'_, Db>, chapter_id: String) -> CmdResult<V
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
+
+// ---------------------------------------------------------------------------
+// CRUD: update / delete for books, volumes, chapters and segments.
+// Deleting a volume keeps its chapters (they become unfiled); deleting a
+// book, chapter or segment also removes the generated audio files on disk.
+// ---------------------------------------------------------------------------
+
+fn query_book(conn: &Connection, id: &str) -> CmdResult<Book> {
+    conn.query_row(
+        "SELECT b.id, b.title, b.author, b.cover_path, b.created_at, b.updated_at,
+                (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id)
+         FROM books b WHERE b.id = ?1",
+        [id],
+        |r| {
+            Ok(Book {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                author: r.get(2)?,
+                cover_path: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+                chapter_count: r.get(6)?,
+            })
+        },
+    )
+    .map_err(|e| format!("book {id}: {e}"))
+}
+
+fn query_volume(conn: &Connection, id: &str) -> CmdResult<Volume> {
+    conn.query_row(
+        "SELECT v.id, v.book_id, v.idx, v.title, v.created_at, v.updated_at,
+                (SELECT COUNT(*) FROM chapters c WHERE c.volume_id = v.id)
+         FROM volumes v WHERE v.id = ?1",
+        [id],
+        |r| {
+            Ok(Volume {
+                id: r.get(0)?,
+                book_id: r.get(1)?,
+                idx: r.get(2)?,
+                title: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+                chapter_count: r.get(6)?,
+            })
+        },
+    )
+    .map_err(|e| format!("volume {id}: {e}"))
+}
+
+fn query_chapter(conn: &Connection, id: &str) -> CmdResult<Chapter> {
+    conn.query_row(
+        "SELECT c.id, c.book_id, c.idx, c.title, c.raw_text, c.created_at, c.updated_at,
+                (SELECT COUNT(*) FROM segments s WHERE s.chapter_id = c.id), c.volume_id
+         FROM chapters c WHERE c.id = ?1",
+        [id],
+        |r| {
+            Ok(Chapter {
+                id: r.get(0)?,
+                book_id: r.get(1)?,
+                idx: r.get(2)?,
+                title: r.get(3)?,
+                raw_text: r.get(4)?,
+                created_at: r.get(5)?,
+                updated_at: r.get(6)?,
+                segment_count: r.get(7)?,
+                volume_id: r.get(8)?,
+            })
+        },
+    )
+    .map_err(|e| format!("chapter {id}: {e}"))
+}
+
+fn query_segment(conn: &Connection, id: &str) -> CmdResult<Segment> {
+    conn.query_row(
+        "SELECT id, chapter_id, idx, text, status, audio_path, duration_ms, engine_id,
+                voice_id, speed, error_msg, updated_at, effort
+         FROM segments WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(Segment {
+                id: r.get(0)?,
+                chapter_id: r.get(1)?,
+                idx: r.get(2)?,
+                text: r.get(3)?,
+                status: r.get(4)?,
+                audio_path: r.get(5)?,
+                duration_ms: r.get(6)?,
+                engine_id: r.get(7)?,
+                voice_id: r.get(8)?,
+                speed: r.get(9)?,
+                error_msg: r.get(10)?,
+                updated_at: r.get(11)?,
+                effort: r.get(12)?,
+            })
+        },
+    )
+    .map_err(|e| format!("segment {id}: {e}"))
+}
+
+fn app_data_dir(app: &tauri::AppHandle) -> CmdResult<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir: {e}"))
+}
+
+fn remove_chapter_audio(data_dir: &PathBuf, chapter_id: &str) {
+    let dir = crate::engine::store::audio_root(data_dir).join(chapter_id);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn remove_segment_audio(data_dir: &PathBuf, rel: &Option<String>) {
+    if let Some(rel) = rel {
+        let _ = std::fs::remove_file(data_dir.join(rel));
+    }
+}
+
+fn update_book_conn(conn: &Connection, id: &str, title: &str, author: Option<&str>) -> CmdResult<Book> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("book title must not be empty".into());
+    }
+    let now = now_ms();
+    conn.execute(
+        "UPDATE books SET title = ?1, author = ?2, updated_at = ?3 WHERE id = ?4",
+        rusqlite::params![title, author, now, id],
+    )
+    .map_err(|e| e.to_string())?;
+    query_book(conn, id)
+}
+
+fn delete_volume_conn(conn: &Connection, id: &str) -> CmdResult<()> {
+    // Chapters survive the volume: they become unfiled instead of cascading away.
+    conn.execute(
+        "UPDATE chapters SET volume_id = NULL WHERE volume_id = ?1",
+        [id],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM volumes WHERE id = ?1", [id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Updates a chapter's text (re-splits into fresh pending paragraphs when the
+/// text changed) and/or its title and volume. Returns `(chapter, text_changed)`.
+fn update_chapter_conn(
+    conn: &Connection,
+    id: &str,
+    title: &str,
+    raw_text: Option<&str>,
+    volume_id: Option<&str>,
+) -> CmdResult<(Chapter, bool)> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("chapter title must not be empty".into());
+    }
+    let (old_text, book_id): (String, String) = conn
+        .query_row("SELECT raw_text, book_id FROM chapters WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|e| format!("chapter {id}: {e}"))?;
+    let now = now_ms();
+    let text_changed = matches!(raw_text, Some(t) if t != old_text.as_str());
+    if text_changed {
+        let new_text = raw_text.expect("checked above");
+        conn.execute("DELETE FROM segments WHERE chapter_id = ?1", [id])
+            .map_err(|e| e.to_string())?;
+        for (i, text) in split_paragraphs(new_text).into_iter().enumerate() {
+            conn.execute(
+                "INSERT INTO segments (id, chapter_id, idx, text, status, speed, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 'pending', 1.0, ?5)",
+                rusqlite::params![new_id(), id, i as i64, text, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        conn.execute(
+            "UPDATE chapters SET title = ?1, raw_text = ?2, volume_id = ?3, updated_at = ?4 WHERE id = ?5",
+            rusqlite::params![title, new_text, volume_id, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+    } else {
+        conn.execute(
+            "UPDATE chapters SET title = ?1, volume_id = ?2, updated_at = ?3 WHERE id = ?4",
+            rusqlite::params![title, volume_id, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    conn.execute("UPDATE books SET updated_at = ?1 WHERE id = ?2", rusqlite::params![now, book_id])
+        .map_err(|e| e.to_string())?;
+    Ok((query_chapter(conn, id)?, text_changed))
+}
+
+#[tauri::command]
+pub async fn update_book(
+    db: State<'_, Db>,
+    id: String,
+    title: String,
+    author: Option<String>,
+) -> CmdResult<Book> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    update_book_conn(&conn, &id, &title, author.as_deref())
+}
+
+#[tauri::command]
+pub async fn delete_book(app: tauri::AppHandle, db: State<'_, Db>, id: String) -> CmdResult<()> {
+    let data_dir = app_data_dir(&app)?;
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let chapter_ids: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT id FROM chapters WHERE book_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([&id], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+    };
+    conn.execute("DELETE FROM books WHERE id = ?1", [&id])
+        .map_err(|e| e.to_string())?;
+    drop(conn);
+    for chapter_id in chapter_ids {
+        remove_chapter_audio(&data_dir, &chapter_id);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn update_volume(db: State<'_, Db>, id: String, title: String) -> CmdResult<Volume> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("volume title must not be empty".into());
+    }
+    let now = now_ms();
+    conn.execute(
+        "UPDATE volumes SET title = ?1, updated_at = ?2 WHERE id = ?3",
+        rusqlite::params![title, now, id],
+    )
+    .map_err(|e| e.to_string())?;
+    query_volume(&conn, &id)
+}
+
+#[tauri::command]
+pub async fn delete_volume(db: State<'_, Db>, id: String) -> CmdResult<()> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    delete_volume_conn(&conn, &id)
+}
+
+#[tauri::command]
+pub async fn update_chapter(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    id: String,
+    title: String,
+    raw_text: Option<String>,
+    volume_id: Option<String>,
+) -> CmdResult<Chapter> {
+    let data_dir = app_data_dir(&app)?;
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let (chapter, text_changed) =
+        update_chapter_conn(&conn, &id, &title, raw_text.as_deref(), volume_id.as_deref())?;
+    drop(conn);
+    if text_changed {
+        remove_chapter_audio(&data_dir, &id);
+    }
+    Ok(chapter)
+}
+
+#[tauri::command]
+pub async fn delete_chapter(app: tauri::AppHandle, db: State<'_, Db>, id: String) -> CmdResult<()> {
+    let data_dir = app_data_dir(&app)?;
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM chapters WHERE id = ?1", [&id])
+        .map_err(|e| e.to_string())?;
+    drop(conn);
+    remove_chapter_audio(&data_dir, &id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn create_segment(db: State<'_, Db>, chapter_id: String, text: String) -> CmdResult<Segment> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("paragraph text must not be empty".into());
+    }
+    let idx: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(idx) + 1, 0) FROM segments WHERE chapter_id = ?1",
+            [&chapter_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let id = new_id();
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO segments (id, chapter_id, idx, text, status, speed, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 'pending', 1.0, ?5)",
+        rusqlite::params![id, chapter_id, idx, text, now],
+    )
+    .map_err(|e| e.to_string())?;
+    query_segment(&conn, &id)
+}
+
+#[tauri::command]
+pub async fn update_segment(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    id: String,
+    text: String,
+) -> CmdResult<Segment> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("paragraph text must not be empty".into());
+    }
+    let data_dir = app_data_dir(&app)?;
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let old: Segment = query_segment(&conn, &id)?;
+    conn.execute(
+        "UPDATE segments SET text = ?1, status = 'pending', audio_path = NULL,
+                duration_ms = NULL, engine_id = NULL, voice_id = NULL,
+                error_msg = NULL, words_json = NULL, updated_at = ?2
+         WHERE id = ?3",
+        rusqlite::params![text, now_ms(), id],
+    )
+    .map_err(|e| e.to_string())?;
+    let updated = query_segment(&conn, &id)?;
+    drop(conn);
+    remove_segment_audio(&data_dir, &old.audio_path);
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn delete_segment(app: tauri::AppHandle, db: State<'_, Db>, id: String) -> CmdResult<()> {
+    let data_dir = app_data_dir(&app)?;
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let old: Segment = query_segment(&conn, &id)?;
+    conn.execute("DELETE FROM segments WHERE id = ?1", [&id])
+        .map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE segments SET idx = idx - 1 WHERE chapter_id = ?1 AND idx > ?2",
+        rusqlite::params![old.chapter_id, old.idx],
+    )
+    .map_err(|e| e.to_string())?;
+    drop(conn);
+    remove_segment_audio(&data_dir, &old.audio_path);
+    Ok(())
+}
+
+#[cfg(test)]
+mod crud_tests {
+    use super::*;
+
+    fn test_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for sql in [SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn
+    }
+
+    fn seed(conn: &Connection) {
+        let now = now_ms();
+        conn.execute_batch(&format!(
+            "INSERT INTO books VALUES ('b1', 'Novel', 'Penulis', NULL, {now}, {now});
+             INSERT INTO volumes VALUES ('v1', 'b1', 0, 'Volume 1', {now}, {now});
+             INSERT INTO chapters (id, book_id, idx, title, raw_text, created_at, updated_at, volume_id)
+               VALUES ('c1', 'b1', 0, 'Bab 1', 'Satu.\n\nDua.', {now}, {now}, 'v1');
+             INSERT INTO segments (id, chapter_id, idx, text, status, speed, updated_at) VALUES
+               ('s1', 'c1', 0, 'Satu.', 'done', 1.0, {now}),
+               ('s2', 'c1', 1, 'Dua.', 'done', 1.0, {now});"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn update_book_changes_title_and_author() {
+        let conn = test_db();
+        seed(&conn);
+        let book = update_book_conn(&conn, "b1", "Judul Baru", Some("Penulis Lain")).unwrap();
+        assert_eq!(book.title, "Judul Baru");
+        assert_eq!(book.author.as_deref(), Some("Penulis Lain"));
+        assert_eq!(book.chapter_count, 1);
+    }
+
+    #[test]
+    fn delete_volume_keeps_chapters_unfiled() {
+        let conn = test_db();
+        seed(&conn);
+        delete_volume_conn(&conn, "v1").unwrap();
+        let chapter = query_chapter(&conn, "c1").unwrap();
+        assert_eq!(chapter.volume_id, None);
+        assert_eq!(chapter.segment_count, 2);
+    }
+
+    #[test]
+    fn update_chapter_text_resplits_segments() {
+        let conn = test_db();
+        seed(&conn);
+        let (chapter, changed) =
+            update_chapter_conn(&conn, "c1", "Bab Satu", Some("Baru satu.\n\nBaru dua.\n\nBaru tiga."), Some("v1"))
+                .unwrap();
+        assert!(changed);
+        assert_eq!(chapter.segment_count, 3);
+        let texts: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT text FROM segments WHERE chapter_id = 'c1' ORDER BY idx")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        };
+        assert_eq!(texts, vec!["Baru satu.", "Baru dua.", "Baru tiga."]);
+    }
+
+    #[test]
+    fn update_chapter_title_only_keeps_segments() {
+        let conn = test_db();
+        seed(&conn);
+        let (chapter, changed) =
+            update_chapter_conn(&conn, "c1", "Bab Satu", None, Some("v1")).unwrap();
+        assert!(!changed);
+        assert_eq!(chapter.title, "Bab Satu");
+        assert_eq!(chapter.segment_count, 2);
+    }
+
+    #[test]
+    fn delete_segment_renumbers_following() {
+        let conn = test_db();
+        seed(&conn);
+        conn.execute("DELETE FROM segments WHERE id = 's1'", []).unwrap();
+        conn.execute("UPDATE segments SET idx = idx - 1 WHERE chapter_id = 'c1' AND idx > 0", [])
+            .unwrap();
+        let seg = query_segment(&conn, "s2").unwrap();
+        assert_eq!(seg.idx, 0);
+    }
+}

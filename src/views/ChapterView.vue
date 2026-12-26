@@ -22,14 +22,20 @@ import {
   Library,
   Crosshair,
   ArrowUp,
+  Pencil,
+  Trash2,
+  Plus,
+  X,
 } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { useEnginesStore } from '@/stores/engines'
 import { useGenerationStore } from '@/stores/generation'
 import { usePlayerStore } from '@/stores/player'
 import { formatCount, formatDuration } from '@/lib/format'
+import { splitParagraphs, truncate } from '@/lib/text'
 import { call, isTauri } from '@/lib/tauri'
-import type { Chapter, Segment, SegmentEffort, SegmentStatus } from '@/lib/types'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import type { Chapter, Segment, SegmentEffort, SegmentStatus, Volume } from '@/lib/types'
 
 const route = useRoute()
 const router = useRouter()
@@ -44,10 +50,22 @@ const bookId = computed(() => chapter.value?.bookId ?? '')
 const exporting = ref<string | null>(null)
 const exportResult = ref<string | null>(null)
 const segments = ref<Segment[]>([])
+const volumes = ref<Volume[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
 /** segmentId -> absolute WAV path, for the player */
 const audioFiles = ref<Record<string, string>>({})
+
+/* ---- CRUD: chapter + paragraphs ---- */
+const chapterDialogOpen = ref(false)
+const chapterSaving = ref(false)
+const chapterForm = ref({ title: '', text: '', volumeId: '' as string | null })
+const editingSegmentId = ref<string | null>(null)
+const editText = ref('')
+const busySegment = ref(false)
+const deletingSegment = ref<Segment | null>(null)
+const addOpen = ref(false)
+const addText = ref('')
 
 /* ---- chapter-wide engine / effort selection ---- */
 const selectedEngineId = ref<string>('')
@@ -261,6 +279,9 @@ async function load() {
   try {
     chapter.value = await store.getChapter(chapterId.value)
     segments.value = await store.listSegments(chapterId.value)
+    if (chapter.value?.bookId) {
+      volumes.value = await store.listVolumes(chapter.value.bookId)
+    }
     generation.setSegments(segments.value)
     // Only derive the picker values from the data on first load; after that the
     // user's own choice in the picker must survive reloads and regeneration.
@@ -269,6 +290,121 @@ async function load() {
     error.value = String(e)
   } finally {
     loading.value = false
+  }
+}
+
+/* ---- CRUD actions ---- */
+
+function openEditChapter() {
+  if (!chapter.value) return
+  chapterForm.value = {
+    title: chapter.value.title,
+    text: chapter.value.rawText,
+    volumeId: chapter.value.volumeId ?? volumes.value[0]?.id ?? null,
+  }
+  chapterDialogOpen.value = true
+}
+
+const chapterSplitPreview = computed(() => splitParagraphs(chapterForm.value.text))
+const chapterTextChanged = computed(
+  () => chapter.value !== null && chapterForm.value.text !== chapter.value.rawText,
+)
+
+async function submitEditChapter() {
+  if (!chapter.value || chapterSaving.value || generation.running) return
+  if (!chapterForm.value.title.trim() || splitParagraphs(chapterForm.value.text).length === 0) return
+  chapterSaving.value = true
+  error.value = null
+  try {
+    const wasChanged = chapterTextChanged.value
+    await store.updateChapter(
+      chapter.value.id,
+      chapterForm.value.title.trim(),
+      chapterForm.value.text,
+      chapterForm.value.volumeId,
+    )
+    chapterDialogOpen.value = false
+    if (wasChanged) {
+      // Paragraphs and their audio were replaced on the backend.
+      audioFiles.value = {}
+      for (const key of Object.keys(expanded)) delete expanded[key]
+      if (player.chapterId === chapterId.value) player.clear()
+    }
+    await load()
+    await cacheAudioPaths()
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    chapterSaving.value = false
+  }
+}
+
+function startEditSegment(segment: Segment) {
+  editingSegmentId.value = segment.id
+  editText.value = segment.text
+}
+
+function cancelEditSegment() {
+  editingSegmentId.value = null
+  editText.value = ''
+}
+
+async function saveEditSegment(segment: Segment) {
+  const text = editText.value.trim()
+  if (!text || busySegment.value) return
+  busySegment.value = true
+  try {
+    const updated = await store.updateSegment(segment.id, text)
+    const at = segments.value.findIndex((s) => s.id === segment.id)
+    if (at >= 0) segments.value[at] = updated
+    delete audioFiles.value[segment.id]
+    if (player.queue.some((t) => t.segmentId === segment.id)) player.clear()
+    cancelEditSegment()
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    busySegment.value = false
+  }
+}
+
+async function confirmDeleteSegment() {
+  const segment = deletingSegment.value
+  if (!segment || busySegment.value) return
+  busySegment.value = true
+  try {
+    await store.deleteSegment(segment.id)
+    segments.value = segments.value.filter((s) => s.id !== segment.id)
+    for (const s of segments.value) {
+      if (s.idx > segment.idx) s.idx -= 1
+    }
+    delete audioFiles.value[segment.id]
+    delete expanded[segment.id]
+    if (editingSegmentId.value === segment.id) cancelEditSegment()
+    if (player.queue.some((t) => t.segmentId === segment.id)) player.clear()
+    generation.setSegments(segments.value)
+    deletingSegment.value = null
+  } catch (e) {
+    error.value = String(e)
+    deletingSegment.value = null
+  } finally {
+    busySegment.value = false
+  }
+}
+
+async function submitAddSegment() {
+  const text = addText.value.trim()
+  if (!text || busySegment.value) return
+  busySegment.value = true
+  try {
+    const created = await store.createSegment(chapterId.value, text)
+    segments.value.push(created)
+    generation.setSegments(segments.value)
+    addText.value = ''
+    addOpen.value = false
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    busySegment.value = false
   }
 }
 
@@ -723,6 +859,14 @@ watch(
         >
           <Play :size="15" /> Play chapter
         </button>
+        <button
+          class="btn-ghost press"
+          title="Edit chapter title, volume and text"
+          :disabled="generation.running"
+          @click="openEditChapter"
+        >
+          <Pencil :size="15" /> Edit chapter
+        </button>
         <button v-if="generation.running" class="press flex items-center gap-2 rounded-full bg-danger/15 px-4 py-2.5 text-sm font-semibold text-danger" @click="stopGeneration">
           <Square :size="14" /> Stop
         </button>
@@ -1002,11 +1146,46 @@ watch(
                 <RefreshCw :size="11" /> Regenerate
               </button>
               <button
+                class="press flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 text-[11px] font-semibold text-text hover:bg-marmalade/15 disabled:opacity-40"
+                :disabled="generation.running"
+                title="Edit this paragraph's text (its audio will be discarded)"
+                @click="startEditSegment(segment)"
+              >
+                <Pencil :size="11" /> Edit text
+              </button>
+              <button
+                class="press flex items-center gap-1 rounded-full bg-danger/10 px-2.5 py-1 text-[11px] font-semibold text-danger hover:bg-danger/20 disabled:opacity-40"
+                :disabled="generation.running"
+                title="Delete this paragraph"
+                @click="deletingSegment = segment"
+              >
+                <Trash2 :size="11" /> Delete
+              </button>
+              <button
                 class="press flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold text-text-muted hover:bg-surface-2"
                 @click="toggleExpanded(segment)"
               >
                 Collapse <ChevronUp :size="11" />
               </button>
+            </div>
+
+            <!-- Inline paragraph editor -->
+            <div v-if="editingSegmentId === segment.id" class="mt-2.5 border-t border-border pt-2.5">
+              <textarea
+                v-model="editText"
+                rows="4"
+                class="field resize-y text-sm leading-relaxed"
+                aria-label="Paragraph text"
+              />
+              <p class="mt-1 text-[11px] text-text-muted">Saving discards this paragraph's current audio; it becomes waiting again.</p>
+              <div class="mt-2 flex items-center justify-end gap-1.5">
+                <button class="btn-ghost press !bg-transparent !py-1.5 !text-xs" :disabled="busySegment" @click="cancelEditSegment">
+                  Cancel
+                </button>
+                <button class="btn-primary press !px-3.5 !py-1.5 !text-xs" :disabled="busySegment || !editText.trim()" @click="saveEditSegment(segment)">
+                  {{ busySegment ? 'Saving…' : 'Save paragraph' }}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1041,8 +1220,124 @@ watch(
       </li>
     </ol>
 
+    <!-- Add a paragraph at the end of the chapter -->
+    <div v-if="segments.length > 0" class="mt-4">
+      <button
+        v-if="!addOpen"
+        class="btn-ghost press !py-2 !text-xs"
+        :disabled="generation.running"
+        @click="addOpen = true"
+      >
+        <Plus :size="13" /> Add paragraph
+      </button>
+      <div v-else class="card p-3.5">
+        <label class="block text-sm">
+          <span class="mb-1 block font-medium">New paragraph</span>
+          <textarea
+            v-model="addText"
+            rows="4"
+            class="field resize-y text-sm leading-relaxed"
+            placeholder="Type or paste the paragraph text…"
+            autofocus
+          />
+        </label>
+        <div class="mt-2 flex items-center justify-end gap-1.5">
+          <button class="btn-ghost press !bg-transparent !py-1.5 !text-xs" :disabled="busySegment" @click="addOpen = false; addText = ''">
+            Cancel
+          </button>
+          <button class="btn-primary press !px-3.5 !py-1.5 !text-xs" :disabled="busySegment || !addText.trim()" @click="submitAddSegment">
+            {{ busySegment ? 'Adding…' : 'Add paragraph' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <div v-if="segments.length > 0" class="mt-6 flex items-center gap-2 text-xs text-text-muted">
       <AudioLines :size="14" /> Each paragraph is saved as its own WAV in the app data folder, so you can stop any time and pick up where you left off.
     </div>
   </div>
+
+  <!-- Edit chapter dialog -->
+  <Teleport to="body">
+    <div v-if="chapterDialogOpen" class="sheet-backdrop" @click.self="chapterDialogOpen = false">
+      <div class="sheet">
+        <div class="flex items-center justify-between border-b border-border px-5 py-4">
+          <div>
+            <h2 class="font-display text-xl font-semibold">Edit chapter</h2>
+            <p class="mt-0.5 text-xs text-text-muted">
+              Changing the text re-splits it into new paragraphs and discards the current audio.
+            </p>
+          </div>
+          <button class="rounded-full p-2 text-text-muted hover:bg-surface-2" @click="chapterDialogOpen = false">
+            <X :size="18" />
+          </button>
+        </div>
+
+        <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          <div class="grid gap-3 sm:grid-cols-2">
+            <label class="block text-sm">
+              <span class="mb-1 block font-medium">Chapter title</span>
+              <input v-model="chapterForm.title" class="field" />
+            </label>
+            <label class="block text-sm">
+              <span class="mb-1 block font-medium">Volume</span>
+              <select v-model="chapterForm.volumeId" class="field">
+                <option v-for="volume in volumes" :key="volume.id" :value="volume.id">
+                  {{ volume.title }}
+                </option>
+              </select>
+            </label>
+          </div>
+
+          <label class="block text-sm">
+            <span class="mb-1 block font-medium">Chapter text</span>
+            <textarea
+              v-model="chapterForm.text"
+              rows="10"
+              class="field resize-y font-mono text-[13px] leading-relaxed"
+            />
+          </label>
+
+          <div v-if="chapterTextChanged" class="rounded-2xl border border-border bg-surface-2/60 p-4 text-sm">
+            <div class="flex items-center justify-between font-semibold">
+              <span>New split preview</span>
+              <span class="chip chip-accent">{{ formatCount(chapterSplitPreview.length, 'segment') }}</span>
+            </div>
+            <ol class="mt-2 space-y-1.5 text-text-muted">
+              <li v-for="(segmentText, index) in chapterSplitPreview.slice(0, 4)" :key="index" class="flex gap-2">
+                <span class="w-5 shrink-0 text-right font-mono text-xs leading-5">{{ index + 1 }}</span>
+                <span class="leading-5">{{ truncate(segmentText, 140) }}</span>
+              </li>
+            </ol>
+            <p v-if="chapterSplitPreview.length > 4" class="mt-2 text-xs text-text-muted">
+              …and {{ chapterSplitPreview.length - 4 }} more
+            </p>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 border-t border-border px-5 py-4">
+          <button class="btn-ghost press !bg-transparent" :disabled="chapterSaving" @click="chapterDialogOpen = false">
+            Cancel
+          </button>
+          <button
+            class="btn-primary press"
+            :disabled="chapterSaving || generation.running || !chapterForm.title.trim() || chapterSplitPreview.length === 0"
+            @click="submitEditChapter"
+          >
+            {{ chapterSaving ? 'Saving…' : 'Save changes' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+
+  <ConfirmDialog
+    :open="deletingSegment !== null"
+    title="Delete paragraph?"
+    :message="deletingSegment ? `Paragraph ${deletingSegment.idx + 1} and its audio will be removed. The following paragraphs move up.` : ''"
+    confirm-label="Delete paragraph"
+    :busy="busySegment"
+    @confirm="confirmDeleteSegment"
+    @cancel="deletingSegment = null"
+  />
 </template>

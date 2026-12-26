@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, BookText, FolderPlus, Plus, Upload, X } from 'lucide-vue-next'
+import { ArrowLeft, BookText, FolderPlus, Pencil, Plus, Trash2, Upload, X } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { formatCount, formatDate } from '@/lib/format'
 import { splitParagraphs, truncate } from '@/lib/text'
 import { isTauri } from '@/lib/tauri'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import type { Book, Chapter, Volume } from '@/lib/types'
 
 const route = useRoute()
@@ -27,6 +28,11 @@ const form = ref({ title: 'Chapter 1', text: '', volumeId: '' as string | null }
 
 const volumeDialogOpen = ref(false)
 const volumeTitle = ref('')
+const editingVolume = ref<Volume | null>(null)
+const deletingVolume = ref<Volume | null>(null)
+const editingChapter = ref<Chapter | null>(null)
+const deletingChapter = ref<Chapter | null>(null)
+const busyDelete = ref(false)
 
 const splitResult = computed(() => splitParagraphs(form.value.text))
 const canSave = computed(() => form.value.title.trim().length > 0 && splitResult.value.length > 0)
@@ -70,6 +76,7 @@ function openNewChapter(volume?: Volume) {
     return
   }
   saveError.value = null
+  editingChapter.value = null
   form.value = {
     title: `Chapter ${chapters.value.length + 1}`,
     text: '',
@@ -78,13 +85,38 @@ function openNewChapter(volume?: Volume) {
   dialogOpen.value = true
 }
 
+function openEditChapter(chapter: Chapter) {
+  saveError.value = null
+  editingChapter.value = chapter
+  form.value = {
+    title: chapter.title,
+    text: chapter.rawText,
+    volumeId: chapter.volumeId ?? volumes.value[0]?.id ?? null,
+  }
+  dialogOpen.value = true
+}
+
 function openNewVolume() {
+  editingVolume.value = null
   volumeTitle.value = `Volume ${volumes.value.length + 1}`
+  volumeDialogOpen.value = true
+}
+
+function openEditVolume(volume: Volume) {
+  editingVolume.value = volume
+  volumeTitle.value = volume.title
   volumeDialogOpen.value = true
 }
 
 async function submitVolume() {
   try {
+    if (editingVolume.value) {
+      await store.updateVolume(editingVolume.value.id, volumeTitle.value.trim() || editingVolume.value.title)
+      volumeDialogOpen.value = false
+      editingVolume.value = null
+      await load()
+      return
+    }
     const volume = await store.createVolume(bookId.value, volumeTitle.value.trim() || `Volume ${volumes.value.length + 1}`)
     volumeDialogOpen.value = false
     await load()
@@ -92,6 +124,36 @@ async function submitVolume() {
     openNewChapter(volume)
   } catch (e) {
     saveError.value = String(e)
+  }
+}
+
+async function confirmDeleteVolume() {
+  if (!deletingVolume.value || busyDelete.value) return
+  busyDelete.value = true
+  try {
+    await store.deleteVolume(deletingVolume.value.id)
+    deletingVolume.value = null
+    await load()
+  } catch (e) {
+    saveError.value = String(e)
+    deletingVolume.value = null
+  } finally {
+    busyDelete.value = false
+  }
+}
+
+async function confirmDeleteChapter() {
+  if (!deletingChapter.value || busyDelete.value) return
+  busyDelete.value = true
+  try {
+    await store.deleteChapter(deletingChapter.value.id)
+    deletingChapter.value = null
+    await load()
+  } catch (e) {
+    saveError.value = String(e)
+    deletingChapter.value = null
+  } finally {
+    busyDelete.value = false
   }
 }
 
@@ -115,6 +177,20 @@ async function submitChapter() {
   try {
     let volumeId = form.value.volumeId
     if (!volumeId) volumeId = volumes.value[0]?.id ?? null
+    if (editingChapter.value) {
+      // Backend keeps the audio when the text is unchanged; a changed text
+      // re-splits the chapter into fresh paragraphs.
+      await store.updateChapter(
+        editingChapter.value.id,
+        form.value.title.trim() || 'Untitled',
+        form.value.text,
+        volumeId,
+      )
+      dialogOpen.value = false
+      editingChapter.value = null
+      await load()
+      return
+    }
     const chapter = await store.createChapter(
       bookId.value,
       form.value.title.trim() || 'Untitled',
@@ -195,31 +271,69 @@ function chaptersOf(volumeId: string): Chapter[] {
               · {{ formatCount(chaptersOf(volume.id).length, 'chapter') }}
             </span>
           </h2>
-          <button
-            class="press flex shrink-0 items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 text-xs font-semibold text-text-muted hover:text-text"
-            @click="openNewChapter(volume)"
-          >
-            <Plus :size="12" /> Chapter
-          </button>
+          <div class="flex shrink-0 items-center gap-1">
+            <button
+              class="press flex h-8 w-8 items-center justify-center rounded-full bg-surface-2 text-text-muted hover:text-text"
+              title="Edit volume"
+              aria-label="Edit volume"
+              @click="openEditVolume(volume)"
+            >
+              <Pencil :size="13" />
+            </button>
+            <button
+              class="press flex h-8 w-8 items-center justify-center rounded-full bg-danger/10 text-danger hover:bg-danger/20"
+              title="Delete volume"
+              aria-label="Delete volume"
+              @click="deletingVolume = volume"
+            >
+              <Trash2 :size="13" />
+            </button>
+            <button
+              class="press flex shrink-0 items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 text-xs font-semibold text-text-muted hover:text-text"
+              @click="openNewChapter(volume)"
+            >
+              <Plus :size="12" /> Chapter
+            </button>
+          </div>
         </div>
 
         <ol v-if="chaptersOf(volume.id).length > 0" class="mt-3 flex flex-col gap-3">
           <li v-for="chapter in chaptersOf(volume.id)" :key="chapter.id">
-            <button
-              class="card press group flex w-full items-center gap-4 p-4 text-left hover:border-marmalade/60 hover:shadow-sm"
-              @click="router.push(`/chapter/${chapter.id}`)"
-            >
-              <div class="w-11 shrink-0 text-center font-display text-lg font-semibold text-text-muted">
-                {{ chapter.idx + 1 }}
-              </div>
-              <div class="min-w-0 flex-1">
-                <div class="font-display truncate text-[17px] font-semibold">{{ chapter.title }}</div>
-                <div class="mt-1 flex items-center gap-2 text-xs text-text-muted">
-                  <span class="chip chip-muted">{{ formatCount(chapter.segmentCount, 'segment') }}</span>
-                  <span>{{ formatDate(chapter.updatedAt) }}</span>
+            <div class="card press group flex items-stretch gap-1 p-2 hover:border-marmalade/60 hover:shadow-sm">
+              <button
+                class="flex min-w-0 flex-1 items-center gap-4 p-2 text-left"
+                @click="router.push(`/chapter/${chapter.id}`)"
+              >
+                <div class="w-11 shrink-0 text-center font-display text-lg font-semibold text-text-muted">
+                  {{ chapter.idx + 1 }}
                 </div>
+                <div class="min-w-0 flex-1">
+                  <div class="font-display truncate text-[17px] font-semibold">{{ chapter.title }}</div>
+                  <div class="mt-1 flex items-center gap-2 text-xs text-text-muted">
+                    <span class="chip chip-muted">{{ formatCount(chapter.segmentCount, 'segment') }}</span>
+                    <span>{{ formatDate(chapter.updatedAt) }}</span>
+                  </div>
+                </div>
+              </button>
+              <div class="flex shrink-0 flex-col justify-center gap-1 pr-1">
+                <button
+                  class="press flex h-8 w-8 items-center justify-center rounded-full bg-surface-2 text-text-muted hover:text-text"
+                  title="Edit chapter"
+                  aria-label="Edit chapter"
+                  @click="openEditChapter(chapter)"
+                >
+                  <Pencil :size="14" />
+                </button>
+                <button
+                  class="press flex h-8 w-8 items-center justify-center rounded-full bg-danger/10 text-danger hover:bg-danger/20"
+                  title="Delete chapter"
+                  aria-label="Delete chapter"
+                  @click="deletingChapter = chapter"
+                >
+                  <Trash2 :size="14" />
+                </button>
               </div>
-            </button>
+            </div>
           </li>
         </ol>
         <div v-else class="mt-3 rounded-2xl border border-dashed border-border px-4 py-6 text-center text-xs text-text-muted">
@@ -232,21 +346,41 @@ function chaptersOf(volumeId: string): Chapter[] {
         <h2 class="text-sm font-semibold text-text-muted">Unfiled chapters</h2>
         <ol class="mt-3 flex flex-col gap-3">
           <li v-for="chapter in chaptersOf('')" :key="chapter.id">
-            <button
-              class="card press group flex w-full items-center gap-4 p-4 text-left hover:border-marmalade/60 hover:shadow-sm"
-              @click="router.push(`/chapter/${chapter.id}`)"
-            >
-              <div class="w-11 shrink-0 text-center font-display text-lg font-semibold text-text-muted">
-                {{ chapter.idx + 1 }}
-              </div>
-              <div class="min-w-0 flex-1">
-                <div class="font-display truncate text-[17px] font-semibold">{{ chapter.title }}</div>
-                <div class="mt-1 flex items-center gap-2 text-xs text-text-muted">
-                  <span class="chip chip-muted">{{ formatCount(chapter.segmentCount, 'segment') }}</span>
-                  <span>{{ formatDate(chapter.updatedAt) }}</span>
+            <div class="card press group flex items-stretch gap-1 p-2 hover:border-marmalade/60 hover:shadow-sm">
+              <button
+                class="flex min-w-0 flex-1 items-center gap-4 p-2 text-left"
+                @click="router.push(`/chapter/${chapter.id}`)"
+              >
+                <div class="w-11 shrink-0 text-center font-display text-lg font-semibold text-text-muted">
+                  {{ chapter.idx + 1 }}
                 </div>
+                <div class="min-w-0 flex-1">
+                  <div class="font-display truncate text-[17px] font-semibold">{{ chapter.title }}</div>
+                  <div class="mt-1 flex items-center gap-2 text-xs text-text-muted">
+                    <span class="chip chip-muted">{{ formatCount(chapter.segmentCount, 'segment') }}</span>
+                    <span>{{ formatDate(chapter.updatedAt) }}</span>
+                  </div>
+                </div>
+              </button>
+              <div class="flex shrink-0 flex-col justify-center gap-1 pr-1">
+                <button
+                  class="press flex h-8 w-8 items-center justify-center rounded-full bg-surface-2 text-text-muted hover:text-text"
+                  title="Edit chapter"
+                  aria-label="Edit chapter"
+                  @click="openEditChapter(chapter)"
+                >
+                  <Pencil :size="14" />
+                </button>
+                <button
+                  class="press flex h-8 w-8 items-center justify-center rounded-full bg-danger/10 text-danger hover:bg-danger/20"
+                  title="Delete chapter"
+                  aria-label="Delete chapter"
+                  @click="deletingChapter = chapter"
+                >
+                  <Trash2 :size="14" />
+                </button>
               </div>
-            </button>
+            </div>
           </li>
         </ol>
       </section>
@@ -259,8 +393,10 @@ function chaptersOf(volumeId: string): Chapter[] {
       <div class="sheet">
         <div class="flex items-center justify-between border-b border-border px-5 py-4">
           <div>
-            <h2 class="font-display text-xl font-semibold">New chapter</h2>
-            <p class="mt-0.5 text-xs text-text-muted">In {{ book?.title || 'this novel' }}</p>
+            <h2 class="font-display text-xl font-semibold">{{ editingChapter ? 'Edit chapter' : 'New chapter' }}</h2>
+            <p class="mt-0.5 text-xs text-text-muted">
+              {{ editingChapter ? 'Changing the text re-splits it into new paragraphs and discards the current audio.' : `In ${book?.title || 'this novel'}` }}
+            </p>
           </div>
           <button class="rounded-full p-2 text-text-muted hover:bg-surface-2" @click="closeDialog">
             <X :size="18" />
@@ -324,7 +460,7 @@ function chaptersOf(volumeId: string): Chapter[] {
         <div class="flex items-center justify-end gap-2 border-t border-border px-5 py-4">
           <button class="btn-ghost press !bg-transparent" @click="closeDialog">Cancel</button>
           <button class="btn-primary press" :disabled="!canSave || saving" @click="submitChapter">
-            {{ saving ? 'Saving…' : 'Save chapter' }}
+            {{ saving ? 'Saving…' : editingChapter ? 'Save changes' : 'Save chapter' }}
           </button>
         </div>
       </div>
@@ -336,7 +472,7 @@ function chaptersOf(volumeId: string): Chapter[] {
     <div v-if="volumeDialogOpen" class="sheet-backdrop" @click.self="volumeDialogOpen = false">
       <div class="sheet !max-w-md">
         <div class="flex items-center justify-between border-b border-border px-5 py-4">
-          <h2 class="font-display text-xl font-semibold">New volume</h2>
+          <h2 class="font-display text-xl font-semibold">{{ editingVolume ? 'Edit volume' : 'New volume' }}</h2>
           <button class="rounded-full p-2 text-text-muted hover:bg-surface-2" @click="volumeDialogOpen = false">
             <X :size="18" />
           </button>
@@ -347,14 +483,33 @@ function chaptersOf(volumeId: string): Chapter[] {
             <input v-model="volumeTitle" class="field" placeholder="Volume 1" @keyup.enter="submitVolume" />
           </label>
           <p class="mt-2 text-xs text-text-muted">
-            A volume groups chapters. After creating one, you can add its first chapter right away.
+            {{ editingVolume ? 'Only the title changes; its chapters stay put.' : 'A volume groups chapters. After creating one, you can add its first chapter right away.' }}
           </p>
         </div>
         <div class="flex items-center justify-end gap-2 border-t border-border px-5 py-4">
           <button class="btn-ghost press !bg-transparent" @click="volumeDialogOpen = false">Cancel</button>
-          <button class="btn-primary press" @click="submitVolume">Create volume</button>
+          <button class="btn-primary press" @click="submitVolume">{{ editingVolume ? 'Save changes' : 'Create volume' }}</button>
         </div>
       </div>
     </div>
   </Teleport>
+
+  <ConfirmDialog
+    :open="deletingVolume !== null"
+    title="Delete volume?"
+    :message="deletingVolume ? `“${deletingVolume.title}” will be removed. Its chapters are kept and become unfiled.` : ''"
+    confirm-label="Delete volume"
+    :busy="busyDelete"
+    @confirm="confirmDeleteVolume"
+    @cancel="deletingVolume = null"
+  />
+  <ConfirmDialog
+    :open="deletingChapter !== null"
+    title="Delete chapter?"
+    :message="deletingChapter ? `“${deletingChapter.title}” and its generated audio will be removed. This cannot be undone.` : ''"
+    confirm-label="Delete chapter"
+    :busy="busyDelete"
+    @confirm="confirmDeleteChapter"
+    @cancel="deletingChapter = null"
+  />
 </template>

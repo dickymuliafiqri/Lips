@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { BookAudio, ChevronRight, Plus, Search, X } from 'lucide-vue-next'
+import { BookAudio, ChevronRight, Pencil, Plus, Search, Trash2, X } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { formatCount, formatDate } from '@/lib/format'
 import { isTauri } from '@/lib/tauri'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import type { Book } from '@/lib/types'
 
 const store = useLibraryStore()
 const router = useRouter()
@@ -17,6 +19,9 @@ const form = ref({
   title: '',
   author: '',
 })
+const editingBook = ref<Book | null>(null)
+const deletingBook = ref<Book | null>(null)
+const deleting = ref(false)
 
 onMounted(() => {
   if (isTauri()) store.loadBooks()
@@ -26,8 +31,34 @@ const canSave = computed(() => form.value.title.trim().length > 0)
 
 function openImport() {
   saveError.value = null
+  editingBook.value = null
   form.value = { title: '', author: '' }
   dialogOpen.value = true
+}
+
+function openEdit(book: Book) {
+  saveError.value = null
+  editingBook.value = book
+  form.value = { title: book.title, author: book.author ?? '' }
+  dialogOpen.value = true
+}
+
+function openDelete(book: Book) {
+  deletingBook.value = book
+}
+
+async function confirmDeleteBook() {
+  if (!deletingBook.value || deleting.value) return
+  deleting.value = true
+  try {
+    await store.deleteBook(deletingBook.value.id)
+    deletingBook.value = null
+  } catch (e) {
+    saveError.value = String(e)
+    deletingBook.value = null
+  } finally {
+    deleting.value = false
+  }
 }
 
 function closeImport() {
@@ -40,6 +71,15 @@ async function submitImport() {
   saving.value = true
   saveError.value = null
   try {
+    if (editingBook.value) {
+      await store.updateBook(
+        editingBook.value.id,
+        form.value.title.trim(),
+        form.value.author.trim() || undefined,
+      )
+      dialogOpen.value = false
+      return
+    }
     const book = await store.createBook(
       form.value.title.trim(),
       form.value.author.trim() || undefined,
@@ -113,25 +153,45 @@ async function submitImport() {
 
     <ul v-else class="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
       <li v-for="(book, index) in store.filteredBooks" :key="book.id" class="rise" :style="{ animationDelay: `${Math.min(index, 8) * 35}ms` }">
-        <button
-          class="card press group flex w-full items-center gap-4 p-4 text-left hover:border-marmalade/60 hover:shadow-sm"
-          @click="router.push(`/book/${book.id}`)"
-        >
-          <div
-            class="flex h-16 w-12 shrink-0 items-center justify-center rounded-lg bg-marmalade text-accent-contrast shadow-inner"
+        <div class="card press group flex items-stretch gap-1 p-2 hover:border-marmalade/60 hover:shadow-sm">
+          <button
+            class="flex min-w-0 flex-1 items-center gap-4 p-2 text-left"
+            @click="router.push(`/book/${book.id}`)"
           >
-            <BookAudio :size="22" :stroke-width="2" />
-          </div>
-          <div class="min-w-0 flex-1">
-            <div class="font-display truncate text-[17px] font-semibold">{{ book.title }}</div>
-            <div class="truncate text-sm text-text-muted">{{ book.author || 'Unknown author' }}</div>
-            <div class="mt-1.5 flex items-center gap-2 text-xs text-text-muted">
-              <span class="chip chip-muted">{{ formatCount(book.chapterCount, 'chapter') }}</span>
-              <span>{{ formatDate(book.updatedAt) }}</span>
+            <div
+              class="flex h-16 w-12 shrink-0 items-center justify-center rounded-lg bg-marmalade text-accent-contrast shadow-inner"
+            >
+              <BookAudio :size="22" :stroke-width="2" />
             </div>
+            <div class="min-w-0 flex-1">
+              <div class="font-display truncate text-[17px] font-semibold">{{ book.title }}</div>
+              <div class="truncate text-sm text-text-muted">{{ book.author || 'Unknown author' }}</div>
+              <div class="mt-1.5 flex items-center gap-2 text-xs text-text-muted">
+                <span class="chip chip-muted">{{ formatCount(book.chapterCount, 'chapter') }}</span>
+                <span>{{ formatDate(book.updatedAt) }}</span>
+              </div>
+            </div>
+            <ChevronRight :size="18" class="shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5" />
+          </button>
+          <div class="flex shrink-0 flex-col justify-center gap-1 pr-1">
+            <button
+              class="press flex h-8 w-8 items-center justify-center rounded-full bg-surface-2 text-text-muted hover:text-text"
+              title="Edit novel"
+              aria-label="Edit novel"
+              @click="openEdit(book)"
+            >
+              <Pencil :size="14" />
+            </button>
+            <button
+              class="press flex h-8 w-8 items-center justify-center rounded-full bg-danger/10 text-danger hover:bg-danger/20"
+              title="Delete novel"
+              aria-label="Delete novel"
+              @click="openDelete(book)"
+            >
+              <Trash2 :size="14" />
+            </button>
           </div>
-          <ChevronRight :size="18" class="shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5" />
-        </button>
+        </div>
       </li>
     </ul>
   </div>
@@ -142,8 +202,10 @@ async function submitImport() {
       <div class="sheet !max-w-lg">
         <div class="flex items-center justify-between border-b border-border px-5 py-4">
           <div>
-            <h2 class="font-display text-xl font-semibold">Add novel</h2>
-            <p class="mt-0.5 text-xs text-text-muted">Just the title and author. Volumes and chapters come next.</p>
+            <h2 class="font-display text-xl font-semibold">{{ editingBook ? 'Edit novel' : 'Add novel' }}</h2>
+            <p class="mt-0.5 text-xs text-text-muted">
+              {{ editingBook ? 'Title and author only; volumes and chapters stay untouched.' : 'Just the title and author. Volumes and chapters come next.' }}
+            </p>
           </div>
           <button class="rounded-full p-2 text-text-muted hover:bg-surface-2" @click="closeImport">
             <X :size="18" />
@@ -171,10 +233,20 @@ async function submitImport() {
         <div class="flex items-center justify-end gap-2 border-t border-border px-5 py-4">
           <button class="btn-ghost press !bg-transparent" @click="closeImport">Cancel</button>
           <button class="btn-primary press" :disabled="!canSave || saving" @click="submitImport">
-            {{ saving ? 'Saving…' : 'Save novel' }}
+            {{ saving ? 'Saving…' : editingBook ? 'Save changes' : 'Save novel' }}
           </button>
         </div>
       </div>
     </div>
   </Teleport>
+
+  <ConfirmDialog
+    :open="deletingBook !== null"
+    title="Delete novel?"
+    :message="deletingBook ? `“${deletingBook.title}” and all its volumes, chapters and generated audio will be removed from this device. This cannot be undone.` : ''"
+    confirm-label="Delete novel"
+    :busy="deleting"
+    @confirm="confirmDeleteBook"
+    @cancel="deletingBook = null"
+  />
 </template>

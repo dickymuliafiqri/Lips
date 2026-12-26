@@ -36,6 +36,18 @@ export const useLibraryStore = defineStore('library', () => {
     return book
   }
 
+  async function updateBook(id: string, title: string, author?: string): Promise<Book> {
+    const book = await call<Book>('update_book', { id, title, author: author || null })
+    const at = books.value.findIndex((b) => b.id === id)
+    if (at >= 0) books.value[at] = book
+    return book
+  }
+
+  async function deleteBook(id: string): Promise<void> {
+    await call<void>('delete_book', { id })
+    books.value = books.value.filter((b) => b.id !== id)
+  }
+
   async function getBook(id: string): Promise<Book | null> {
     return call<Book | null>('get_book', { id })
   }
@@ -76,6 +88,39 @@ export const useLibraryStore = defineStore('library', () => {
     return call<Volume>('create_volume', { bookId, title })
   }
 
+  async function updateVolume(id: string, title: string): Promise<Volume> {
+    return call<Volume>('update_volume', { id, title })
+  }
+
+  async function deleteVolume(id: string): Promise<void> {
+    await call<void>('delete_volume', { id })
+  }
+
+  async function updateChapter(
+    id: string,
+    title: string,
+    rawText: string | null,
+    volumeId: string | null,
+  ): Promise<Chapter> {
+    return call<Chapter>('update_chapter', { id, title, rawText, volumeId })
+  }
+
+  async function deleteChapter(id: string): Promise<void> {
+    await call<void>('delete_chapter', { id })
+  }
+
+  async function createSegment(chapterId: string, text: string): Promise<Segment> {
+    return call<Segment>('create_segment', { chapterId, text })
+  }
+
+  async function updateSegment(id: string, text: string): Promise<Segment> {
+    return call<Segment>('update_segment', { id, text })
+  }
+
+  async function deleteSegment(id: string): Promise<void> {
+    await call<void>('delete_segment', { id })
+  }
+
   async function listVolumeChapters(volumeId: string): Promise<Chapter[]> {
     return call<Chapter[]>('list_volume_chapters', { volumeId, bookId: null })
   }
@@ -96,14 +141,23 @@ export const useLibraryStore = defineStore('library', () => {
     filteredBooks,
     loadBooks,
     createBook,
+    updateBook,
+    deleteBook,
     getBook,
     listChapters,
     createChapter,
+    updateChapter,
+    deleteChapter,
     getChapter,
     listSegments,
+    createSegment,
+    updateSegment,
+    deleteSegment,
     listVolumes,
     getVolume,
     createVolume,
+    updateVolume,
+    deleteVolume,
     listVolumeChapters,
   }
 })
