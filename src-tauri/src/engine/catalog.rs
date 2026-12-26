@@ -65,6 +65,20 @@ const PIPER_EN_VOICES: &[CatalogVoice] = &[CatalogVoice {
     gender: Some("female"),
 }];
 
+const ARBO_NINA_VOICES: &[CatalogVoice] = &[CatalogVoice {
+    id: "speaker_0",
+    name: "Nina",
+    language: "id",
+    gender: Some("female"),
+}];
+
+const ARBO_OMAR_VOICES: &[CatalogVoice] = &[CatalogVoice {
+    id: "speaker_0",
+    name: "Omar",
+    language: "id",
+    gender: Some("male"),
+}];
+
 pub const CATALOG: &[CatalogEngine] = &[
     CatalogEngine {
         id: "piper-id_ID-news_tts-medium",
@@ -93,6 +107,34 @@ pub const CATALOG: &[CatalogEngine] = &[
         // 63_201_294 + 4_885
         approx_size: 63_206_179,
         description: "English US voice, medium quality, 22 kHz.",
+    },
+    CatalogEngine {
+        id: "arbotts-nina-v3",
+        name: "ArboTTS Nina v3 (Indonesian)",
+        family: "piper",
+        languages: &["id"],
+        voices: ARBO_NINA_VOICES,
+        sample_rate: 22050,
+        repo: "arbo-team/arbotts-nina-v3",
+        model_path: "arbotts_v3_nina_fp32.onnx",
+        config_path: "arbotts_v3_nina_fp32.onnx.json",
+        // 63_516_051 + 5_774
+        approx_size: 63_521_825,
+        description: "Bilingual Indonesian-English voice with native code-switching, Apache-2.0.",
+    },
+    CatalogEngine {
+        id: "arbotts-omar-v3",
+        name: "ArboTTS Omar v3 (Indonesian)",
+        family: "piper",
+        languages: &["id"],
+        voices: ARBO_OMAR_VOICES,
+        sample_rate: 22050,
+        repo: "arbo-team/arbotts-omar-v3",
+        model_path: "arbotts_v3_omar_fp32.onnx",
+        config_path: "arbotts_v3_omar_fp32.onnx.json",
+        // 63_516_051 + 5_774
+        approx_size: 63_521_825,
+        description: "Bilingual Indonesian-English male voice, Apache-2.0, fast on CPU.",
     },
 ];
 

@@ -1063,6 +1063,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "espeak-ng"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e585b54be683907d450a188657fc03c48e009595b2731b4ea50a2145737f5c50"
+dependencies = [
+ "bitflags",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "etcetera"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2237,6 +2247,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "espeak-ng",
  "futures-util",
  "hound",
  "ort",

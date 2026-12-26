@@ -1,18 +1,17 @@
-//! Phonemization without a system espeak binary.
+//! Phonemization for Piper models.
 //!
-//! Piper models are trained on espeak-ng IPA output (Indonesian: `id`,
-//! English: `en-us`). No Rust espeak-ng binding builds on Windows without
-//! shipping the espeak data, so this module implements a pragmatic
-//! grapheme-to-phoneme front-end:
+//! Primary path: the pure-Rust port of eSpeak NG (`espeak-ng` crate), the same
+//! phonemizer Piper models are trained on. It handles Indonesian (`id`) and
+//! English (`en-us`) word pronunciation properly (e.g. "enam" → `ˈenam`,
+//! not a letter-by-letter guess).
 //!
-//! * Indonesian spelling is close to phonemic, so it gets a full rule set.
-//! * English gets letter rules plus a small exception dictionary.
-//!
-//! Output is IPA using the characters the Piper `phoneme_id_map` contains
-//! (see `PiperConfig`). Stress marks are optional: the `phoneme_id_map` is the
-//! source of truth, so a missing symbol is simply skipped by the caller.
+//! Fallback path: the earlier rule-based G2P stays available if the espeak-ng
+//! engine fails to initialize, so synthesis never hard-fails because of the
+//! phonemizer.
 
-/// Which rule set to use.
+use std::sync::Mutex;
+
+/// Which language front-end to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     Indonesian,
@@ -27,10 +26,63 @@ impl Lang {
             Lang::English
         }
     }
+
+    /// eSpeak NG voice name for this language.
+    pub fn espeak_voice(&self) -> &'static str {
+        match self {
+            Lang::Indonesian => "id",
+            Lang::English => "en-us",
+        }
+    }
 }
 
-/// Converts text to a flat IPA phoneme string (words separated by spaces).
+/// Converts text to a flat IPA phoneme string (words separated by spaces),
+/// using eSpeak NG, falling back to the rule-based G2P if eSpeak NG cannot
+/// be initialized.
 pub fn phonemize(text: &str, lang: Lang) -> String {
+    if let Ok(ipa) = phonemize_espeak(text, lang) {
+        if !ipa.trim().is_empty() {
+            return ipa;
+        }
+    }
+    phonemize_fallback(text, lang)
+}
+
+/// Translates text with the pure-Rust eSpeak NG port.
+fn phonemize_espeak(text: &str, lang: Lang) -> Result<String, String> {
+    let espeak = espeak_engine(lang)?;
+    let guard = espeak.lock().map_err(|_| "espeak lock poisoned".to_string())?;
+    let ipa = guard
+        .text_to_phonemes(text)
+        .map_err(|e| format!("espeak-ng: {e}"))?;
+    Ok(ipa)
+}
+
+/// One eSpeak NG engine per language, initialized lazily. The engine holds
+/// the voice selection, so a lock per call keeps calls serialized safely.
+fn espeak_engine(lang: Lang) -> Result<&'static Mutex<espeak_ng::EspeakNg>, String> {
+    use std::sync::OnceLock as Once;
+    static ID: Once<Option<Mutex<espeak_ng::EspeakNg>>> = Once::new();
+    static EN: Once<Option<Mutex<espeak_ng::EspeakNg>>> = Once::new();
+
+    let cell = match lang {
+        Lang::Indonesian => &ID,
+        Lang::English => &EN,
+    };
+    let engine = cell.get_or_init(|| match espeak_ng::EspeakNg::new(lang.espeak_voice()) {
+        Ok(engine) => Some(Mutex::new(engine)),
+        Err(_) => None,
+    });
+    engine
+        .as_ref()
+        .ok_or_else(|| format!("could not initialize espeak-ng voice {}", lang.espeak_voice()))
+}
+
+// ---------------------------------------------------------------------------
+// Rule-based fallback (used only if eSpeak NG is unavailable)
+// ---------------------------------------------------------------------------
+
+fn phonemize_fallback(text: &str, lang: Lang) -> String {
     let lower = text.to_lowercase();
     let mut out = String::new();
     for word in tokenize(&lower) {
@@ -78,12 +130,6 @@ fn tokenize(text: &str) -> Vec<Token> {
     tokens
 }
 
-/// Vowel phonemes are long by default in open syllables (Piper's Indonesian
-/// model has no length mark, so we keep the plain vowels it knows).
-fn push_clean(out: &mut String, phoneme: &str) {
-    out.push_str(phoneme);
-}
-
 fn phonemize_indonesian(word: &str) -> String {
     let chars: Vec<char> = word.chars().collect();
     let mut out = String::new();
@@ -94,37 +140,29 @@ fn phonemize_indonesian(word: &str) -> String {
         let pair = format!("{c}{}", next.unwrap_or(' '));
         match pair.as_str() {
             "ng" => {
-                push_clean(&mut out, "ŋ");
+                out.push('ŋ');
                 i += 2;
             }
             "ny" => {
-                push_clean(&mut out, "ɲ");
+                out.push('ɲ');
                 i += 2;
             }
             "sy" => {
-                push_clean(&mut out, "ʃ");
+                out.push('ʃ');
                 i += 2;
             }
             "kh" => {
-                push_clean(&mut out, "x");
+                out.push('x');
                 i += 2;
             }
-            "dh" => {
-                push_clean(&mut out, "d");
-                i += 2;
-            }
-            "th" => {
-                push_clean(&mut out, "t");
+            "dh" | "th" => {
+                out.push(if pair == "dh" { 'd' } else { 't' });
                 i += 2;
             }
             _ => {
                 match c {
-                    'a' => out.push('a'),
-                    'e' => out.push('e'),
-                    'i' => out.push('i'),
-                    'o' => out.push('o'),
-                    'u' => out.push('u'),
-                    // `c` is /tʃ/ and `j` is /dʒ/ in Indonesian (espeak IPA).
+                    'a' | 'e' | 'i' | 'o' | 'u' | 'r' | 'h' | 'k' | 'l' | 'm' | 'n' | 'p'
+                    | 's' | 't' | 'b' | 'd' | 'f' | 'w' | 'z' => out.push(c),
                     'c' => out.push_str("tʃ"),
                     'g' => out.push('ɡ'),
                     'j' => out.push_str("dʒ"),
@@ -132,20 +170,6 @@ fn phonemize_indonesian(word: &str) -> String {
                     'q' => out.push('k'),
                     'x' => out.push_str("ks"),
                     'v' => out.push('f'),
-                    'r' => out.push('r'),
-                    'h' => out.push('h'),
-                    'k' => out.push('k'),
-                    'l' => out.push('l'),
-                    'm' => out.push('m'),
-                    'n' => out.push('n'),
-                    'p' => out.push('p'),
-                    's' => out.push('s'),
-                    't' => out.push('t'),
-                    'b' => out.push('b'),
-                    'd' => out.push('d'),
-                    'f' => out.push('f'),
-                    'w' => out.push('w'),
-                    'z' => out.push('z'),
                     d @ '0'..='9' => out.push(d),
                     _ => {}
                 }
@@ -263,7 +287,7 @@ fn phonemize_english(word: &str) -> String {
                 continue;
             }
             "wh" => {
-                out.push_str("w");
+                out.push('w');
                 i += 2;
                 continue;
             }
@@ -307,11 +331,7 @@ fn phonemize_english(word: &str) -> String {
                 out.push_str(val);
             }
             'i' => {
-                let val = if silent_e {
-                    "aɪ"
-                } else {
-                    "ɪ"
-                };
+                let val = if silent_e { "aɪ" } else { "ɪ" };
                 out.push_str(val);
             }
             'o' => {
@@ -325,11 +345,7 @@ fn phonemize_english(word: &str) -> String {
                 out.push_str(val);
             }
             'u' => {
-                let val = if silent_e {
-                    "ju"
-                } else {
-                    "ʌ"
-                };
+                let val = if silent_e { "ju" } else { "ʌ" };
                 out.push_str(val);
             }
             'y' => out.push('i'),
@@ -377,50 +393,59 @@ mod tests {
     }
 
     #[test]
-    fn indonesian_basic_words() {
-        assert_eq!(phonemize("makan", Lang::Indonesian), "makan");
-        assert_eq!(phonemize("ngopi", Lang::Indonesian), "ŋopi");
-        assert_eq!(phonemize("nyanyi", Lang::Indonesian), "ɲaɲi");
-        assert_eq!(phonemize("saya", Lang::Indonesian), "saja");
-        assert_eq!(phonemize("cicak", Lang::Indonesian), "tʃitʃak");
-        assert_eq!(phonemize("jalan", Lang::Indonesian), "dʒalan");
+    fn espeak_indonesian_pronounces_vowels() {
+        // The bug that triggered espeak-ng: "enam" must not sound like "eka".
+        let enam = phonemize("enam", Lang::Indonesian);
+        let eka = phonemize("eka", Lang::Indonesian);
+        assert_ne!(enam, eka, "enam={enam} eka={eka}");
+        assert!(enam.contains('e'), "enam should contain e: {enam}");
+        assert!(enam.contains('m'), "enam should contain m: {enam}");
+        assert!(!enam.contains('k'), "enam must not contain k: {enam}");
     }
 
     #[test]
-    fn indonesian_known_phonemes_only() {
-        // Multi-character phonemes (ʦ, ʤ, ʧ) are not in PIPER_SYMBOLS on
-        // purpose: the Indonesian model does not carry them, so the id map
-        // filter in the adapter drops them instead of feeding unknown ids.
-        let ipa = phonemize(
-            "Selamat pagi, nama saya an0ym dan saya suka membaca buku.",
-            Lang::Indonesian,
-        );
-        let unknown = unknown_symbols(&ipa);
-        assert!(unknown.is_empty(), "unknown symbols: {unknown:?} in {ipa}");
+    fn espeak_indonesian_basic_words() {
+        let ipa = phonemize("makan", Lang::Indonesian);
+        assert!(ipa.contains('m') && ipa.contains('a') && ipa.contains('k') && ipa.contains('n'), "{ipa}");
     }
 
     #[test]
-    fn indonesian_digraphs() {
-        assert_eq!(phonemize("bangsa", Lang::Indonesian), "baŋsa");
-        assert_eq!(phonemize("syarat", Lang::Indonesian), "ʃarat");
-        assert_eq!(phonemize("khawatir", Lang::Indonesian), "xawatir");
+    fn espeak_indonesian_digraphs() {
+        let ipa = phonemize("bangsa", Lang::Indonesian);
+        assert!(ipa.contains('ŋ'), "ng should be ŋ: {ipa}");
+        let ipa2 = phonemize("nyanyi", Lang::Indonesian);
+        assert!(ipa2.contains('ɲ'), "ny should be ɲ: {ipa2}");
     }
 
     #[test]
-    fn english_known_phonemes_only() {
-        let ipa = phonemize(
-            "The quick brown fox jumps over the lazy dog, then thought about it.",
-            Lang::English,
-        );
-        let unknown = unknown_symbols(&ipa);
-        assert!(unknown.is_empty(), "unknown symbols: {unknown:?} in {ipa}");
+    fn espeak_english_basic_words() {
+        let ipa = phonemize("the quick brown fox jumps over the lazy dog", Lang::English);
+        assert!(ipa.contains('ð') || ipa.contains('θ'), "IPA expected: {ipa}");
+        assert!(!ipa.trim().is_empty());
     }
 
     #[test]
-    fn english_exceptions_and_digraphs() {
-        assert_eq!(phonemize("the", Lang::English), "ðə");
-        assert_eq!(phonemize("think", Lang::English), "θɪnk");
-        assert_eq!(phonemize("ship", Lang::English), "ʃɪp");
+    fn espeak_known_phonemes_only() {
+        let id_ipa = phonemize("Selamat pagi, nama saya an0ym dan saya suka membaca buku.", Lang::Indonesian);
+        let en_ipa = phonemize("The quick brown fox jumps over the lazy dog, then thought about it.", Lang::English);
+        for ipa in [&id_ipa, &en_ipa] {
+            let unknown = unknown_symbols(ipa);
+            assert!(unknown.is_empty(), "unknown symbols: {unknown:?} in {ipa}");
+        }
+    }
+
+    #[test]
+    fn fallback_rules_still_work() {
+        // Directly exercise the rule-based fallback.
+        assert_eq!(phonemize_fallback("makan", Lang::Indonesian), "makan");
+        assert_eq!(phonemize_fallback("ngopi", Lang::Indonesian), "ŋopi");
+        assert_eq!(phonemize_fallback("nyanyi", Lang::Indonesian), "ɲaɲi");
+        assert_eq!(phonemize_fallback("saya", Lang::Indonesian), "saja");
+        assert_eq!(phonemize_fallback("cicak", Lang::Indonesian), "tʃitʃak");
+        assert_eq!(phonemize_fallback("jalan", Lang::Indonesian), "dʒalan");
+        assert_eq!(phonemize_fallback("the", Lang::English), "ðə");
+        assert_eq!(phonemize_fallback("think", Lang::English), "θɪnk");
+        assert_eq!(phonemize_fallback("ship", Lang::English), "ʃɪp");
     }
 
     #[test]
@@ -435,5 +460,7 @@ mod tests {
         assert_eq!(Lang::from_family("id"), Lang::Indonesian);
         assert_eq!(Lang::from_family("en"), Lang::English);
         assert_eq!(Lang::from_family("en_US"), Lang::English);
+        assert_eq!(Lang::Indonesian.espeak_voice(), "id");
+        assert_eq!(Lang::English.espeak_voice(), "en-us");
     }
 }
