@@ -4,14 +4,23 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { call, isTauri } from '@/lib/tauri'
 import type { Segment, SegmentDone } from '@/lib/types'
 
+interface JobProgress {
+  chapterId: string
+  segmentId: string
+  idx: number
+  status: string
+  done: number
+  total: number
+  errorMsg: string | null
+}
+
 /**
- * Sequential generation queue for one chapter.
- * Calls `synth_segment` one segment at a time and folds the `segment-done`
- * event back into the chapter's segment list.
+ * Chapter generation job (M3): runs every unfinished segment in order on the
+ * Rust side, mirrors per-segment progress from events, and can be stopped,
+ * resumed (it always continues from the first unfinished segment) or retried.
  */
 export const useGenerationStore = defineStore('generation', () => {
   const running = ref(false)
-  const stopRequested = ref(false)
   const chapterId = ref<string | null>(null)
   const total = ref(0)
   const done = ref(0)
@@ -19,15 +28,11 @@ export const useGenerationStore = defineStore('generation', () => {
   const lastError = ref<string | null>(null)
   const segments = ref<Segment[]>([])
 
-  let unlisten: UnlistenFn | null = null
+  let unlistenProgress: UnlistenFn | null = null
+  let unlistenJob: UnlistenFn | null = null
+  let unlistenDone: UnlistenFn | null = null
 
   const progress = () => (total.value > 0 ? Math.round((done.value / total.value) * 100) : 0)
-
-  function pendingIds(): string[] {
-    return segments.value
-      .filter((s) => s.status !== 'done' && s.status !== 'generating')
-      .map((s) => s.id)
-  }
 
   function applyDone(doneEvent: SegmentDone) {
     const seg = segments.value.find((s) => s.id === doneEvent.segmentId)
@@ -42,65 +47,75 @@ export const useGenerationStore = defineStore('generation', () => {
   }
 
   async function attachListeners() {
-    if (!isTauri() || unlisten) return
-    unlisten = await listen<SegmentDone>('segment-done', (event) => {
+    if (!isTauri() || unlistenProgress) return
+    unlistenProgress = await listen<JobProgress>('segment-progress', (event) => {
+      const p = event.payload
+      const seg = segments.value.find((s) => s.id === p.segmentId)
+      if (seg && p.status === 'generating') seg.status = 'generating'
+      total.value = p.total
+      done.value = p.done
+      currentSegmentId.value = p.status === 'generating' ? p.segmentId : null
+      if (p.errorMsg) lastError.value = p.errorMsg
+    })
+    unlistenJob = await listen<{ chapterId: string; error?: string }>('chapter-job-done', (event) => {
+      running.value = false
+      currentSegmentId.value = null
+      if (event.payload.error) lastError.value = event.payload.error
+    })
+    unlistenDone = await listen<SegmentDone>('segment-done', (event) => {
       applyDone(event.payload)
-      if (event.payload.status === 'done') done.value += 1
     })
   }
 
   function detachListeners() {
-    unlisten?.()
-    unlisten = null
+    unlistenProgress?.()
+    unlistenJob?.()
+    unlistenDone?.()
+    unlistenProgress = null
+    unlistenJob = null
+    unlistenDone = null
   }
 
   function setSegments(next: Segment[]) {
     segments.value = next
   }
 
-  /** Runs every segment that is not done yet, sequentially. */
+  /** Starts (or resumes) generation for the whole chapter. */
   async function start(chapter: string, list: Segment[]) {
     if (running.value) return
     await attachListeners()
     chapterId.value = chapter
     segments.value = list
     running.value = true
-    stopRequested.value = false
     lastError.value = null
     done.value = list.filter((s) => s.status === 'done').length
     total.value = list.length
 
-    const queue = pendingIds()
-    for (const id of queue) {
-      if (stopRequested.value) break
-      currentSegmentId.value = id
-      const seg = segments.value.find((s) => s.id === id)
-      if (seg) seg.status = 'generating'
-      try {
-        await call<void>('set_segment_status', { segmentId: id, status: 'generating' })
-      } catch {
-        /* status hint only; synthesis still runs */
-      }
-      try {
-        const result = await call<SegmentDone>('synth_segment', { segmentId: id })
-        applyDone(result)
-        if (result.status === 'done') done.value += 1
-        else if (result.errorMsg) lastError.value = result.errorMsg
-      } catch (e) {
-        lastError.value = String(e)
-        if (seg) {
-          seg.status = 'error'
-          seg.errorMsg = String(e)
-        }
-      }
+    try {
+      const results = await call<SegmentDone[]>('generate_chapter', { chapterId: chapter })
+      results.forEach(applyDone)
+    } catch (e) {
+      lastError.value = String(e)
+    } finally {
+      running.value = false
+      currentSegmentId.value = null
+      done.value = segments.value.filter((s) => s.status === 'done').length
     }
-
-    currentSegmentId.value = null
-    running.value = false
-    stopRequested.value = false
   }
 
-  /** Retries a single failed segment. */
+  /** Asks the backend job to stop after the current segment. */
+  async function stop() {
+    await call<void>('stop_generation')
+  }
+
+  /** Marks a single segment skipped so the job passes over it. */
+  async function skip(segmentId: string) {
+    await call<void>('skip_segment', { segmentId })
+    const seg = segments.value.find((s) => s.id === segmentId)
+    if (seg) seg.status = 'skipped'
+  }
+
+  /** Regenerates one segment (failed ones, or a fresh take). */
   async function retry(segmentId: string) {
     if (running.value) return
     await attachListeners()
@@ -127,13 +142,8 @@ export const useGenerationStore = defineStore('generation', () => {
     }
   }
 
-  function stop() {
-    stopRequested.value = true
-  }
-
   return {
     running,
-    stopRequested,
     chapterId,
     total,
     done,
@@ -143,8 +153,9 @@ export const useGenerationStore = defineStore('generation', () => {
     progress,
     setSegments,
     start,
-    retry,
     stop,
+    skip,
+    retry,
     attachListeners,
     detachListeners,
   }

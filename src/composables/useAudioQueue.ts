@@ -4,11 +4,17 @@ import { usePlayerStore } from '@/stores/player'
 
 /**
  * Drives a single <audio> element from the player store.
- * Mount it once (MiniPlayer) and bind the returned ref.
+ * Mount it once (MiniPlayer) and bind the returned ref, or pass your own
+ * element with `bind(el)` from a view.
  */
-export function useAudioPlayer() {
+export function useAudioPlayer(ownElement = true) {
   const player = usePlayerStore()
   const audio = ref<HTMLAudioElement | null>(null)
+
+  function applySpeed() {
+    const el = audio.value
+    if (el) el.playbackRate = player.speed
+  }
 
   function syncSource() {
     const el = audio.value
@@ -24,6 +30,7 @@ export function useAudioPlayer() {
       el.src = src
       el.load()
     }
+    applySpeed()
     if (player.playing) {
       el.play().catch(() => {
         /* autoplay blocked or file missing */
@@ -46,6 +53,11 @@ export function useAudioPlayer() {
     },
   )
 
+  watch(
+    () => player.speed,
+    () => applySpeed(),
+  )
+
   function onTimeUpdate() {
     const el = audio.value
     if (el) player.currentTime = el.currentTime
@@ -53,7 +65,14 @@ export function useAudioPlayer() {
 
   function onLoadedMetadata() {
     const el = audio.value
-    if (el) player.duration = Number.isFinite(el.duration) ? el.duration : 0
+    if (!el) return
+    player.duration = Number.isFinite(el.duration) ? el.duration : 0
+    const seekTo = player.consumePendingSeek()
+    if (seekTo != null) {
+      el.currentTime = seekTo
+      player.currentTime = seekTo
+    }
+    applySpeed()
   }
 
   function onEnded() {
@@ -73,9 +92,11 @@ export function useAudioPlayer() {
     if (el) syncSource()
   }
 
-  onBeforeUnmount(() => {
-    audio.value?.pause()
-  })
+  if (ownElement) {
+    onBeforeUnmount(() => {
+      audio.value?.pause()
+    })
+  }
 
   return {
     audio,

@@ -2,7 +2,7 @@ pub mod commands;
 pub mod engine;
 pub mod engine_commands;
 
-use commands::{Db, MIGRATION_DESCRIPTION, MIGRATION_VERSION, SCHEMA};
+use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2};
 use engine::EngineLoader;
 use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
@@ -10,12 +10,20 @@ use tauri_plugin_sql::{Migration, MigrationKind};
 pub const DB_URL: &str = "sqlite:lips.db";
 
 fn sql_migrations() -> Vec<Migration> {
-    vec![Migration {
-        version: MIGRATION_VERSION,
-        description: MIGRATION_DESCRIPTION,
-        sql: SCHEMA,
-        kind: MigrationKind::Up,
-    }]
+    vec![
+        Migration {
+            version: 1,
+            description: MIGRATION_DESCRIPTION,
+            sql: SCHEMA,
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 2,
+            description: "generation control, playback state",
+            sql: SCHEMA_V2,
+            kind: MigrationKind::Up,
+        },
+    ]
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -40,6 +48,7 @@ pub fn run() {
                 .allow_directory(&data_dir, true)
                 .map_err(|e| format!("asset scope: {e}"))?;
             app.manage(Db(std::sync::Mutex::new(conn)));
+            app.manage(commands::GenerationGate::default());
             app.manage(EngineLoader::new(engine::EngineRegistry::builtin()));
             app.manage(engine_commands::DownloadState::default());
             Ok(())
@@ -66,6 +75,11 @@ pub fn run() {
             engine_commands::segment_audio_path,
             engine_commands::get_setting,
             engine_commands::set_setting,
+            engine_commands::generate_chapter,
+            engine_commands::stop_generation,
+            engine_commands::skip_segment,
+            engine_commands::get_playback_state,
+            engine_commands::save_playback_state,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lips");

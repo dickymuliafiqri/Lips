@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 use tokio::io::AsyncWriteExt;
 
-use crate::commands::Db;
+use crate::commands::{Db, GenerationGate};
 use crate::engine::{
     catalog::{self, CatalogEngine},
     manifest::EngineManifest,
@@ -510,14 +510,160 @@ pub async fn synth_segment(
     loader: State<'_, EngineLoader>,
     segment_id: String,
 ) -> CmdResult<SegmentDone> {
+    let conn = open_worker_db(&app)?;
+    synth_one(&app, &loader, &conn, &segment_id)
+}
+
+/// Marks a segment as generating/pending before synthesis starts so the UI
+/// can show progress even when a synth call is still running.
+#[tauri::command]
+pub async fn set_segment_status(
+    app: tauri::AppHandle,
+    segment_id: String,
+    status: String,
+) -> CmdResult<()> {
+    if !matches!(status.as_str(), "pending" | "queued" | "generating" | "skipped") {
+        return Err(format!("invalid status: {status}"));
+    }
+    let conn = open_worker_db(&app)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    conn.execute(
+        "UPDATE segments SET status = ?1, updated_at = ?2 WHERE id = ?3",
+        rusqlite::params![status, now, segment_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn read_segment_audio(app: tauri::AppHandle, segment_id: String) -> CmdResult<String> {
     let data_dir = app_data(&app)?;
     let conn = open_worker_db(&app)?;
-    let segment = load_segment(&conn, &segment_id)?;
+    let rel: Option<String> = conn
+        .query_row("SELECT audio_path FROM segments WHERE id = ?1", [&segment_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let rel = rel.ok_or_else(|| "segment has no audio".to_string())?;
+    let path = data_dir.join(&rel);
+    let bytes = std::fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// Absolute path of a segment's WAV (for `convertFileSrc` with the asset
+/// protocol).
+#[tauri::command]
+pub async fn segment_audio_path(app: tauri::AppHandle, segment_id: String) -> CmdResult<Option<String>> {
+    let data_dir = app_data(&app)?;
+    let conn = open_worker_db(&app)?;
+    let rel: Option<String> = conn
+        .query_row("SELECT audio_path FROM segments WHERE id = ?1", [&segment_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    Ok(rel.map(|rel| data_dir.join(rel).to_string_lossy().to_string()))
+}
+
+/// Settings helpers used by the setup flow and the views.
+#[tauri::command]
+pub async fn get_setting(db: State<'_, Db>, key: String) -> CmdResult<Option<String>> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    Ok(conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [&key], |r| r.get(0))
+        .ok())
+}
+
+#[tauri::command]
+pub async fn set_setting(db: State<'_, Db>, key: String, value: String) -> CmdResult<()> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![key, value],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// M3: chapter-level generation jobs (generate whole chapter, resume, stop,
+// retry, skip) with per-segment progress events.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobProgress {
+    pub chapter_id: String,
+    pub segment_id: String,
+    pub idx: i64,
+    pub status: String,
+    pub done: i64,
+    pub total: i64,
+    pub error_msg: Option<String>,
+}
+
+fn update_job_progress(conn: &Connection, chapter_id: &str) {
+    let total: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM segments WHERE chapter_id = ?1",
+            [chapter_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let done: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM segments WHERE chapter_id = ?1 AND status = 'done'",
+            [chapter_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let progress = if total > 0 { (done * 100) / total } else { 0 };
+    let now = chrono::Utc::now().timestamp_millis();
+    let _ = conn.execute(
+        "INSERT INTO jobs (id, chapter_id, status, started_at, progress)
+         VALUES (?1, ?2, 'running', ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET status = 'running', finished_at = NULL, progress = excluded.progress",
+        rusqlite::params![chapter_id, chapter_id, now, progress],
+    );
+}
+
+fn finish_job(conn: &Connection, chapter_id: &str, status: &str) {
+    let total: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM segments WHERE chapter_id = ?1",
+            [chapter_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let done: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM segments WHERE chapter_id = ?1 AND status = 'done'",
+            [chapter_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let progress = if total > 0 { (done * 100) / total } else { 0 };
+    let now = chrono::Utc::now().timestamp_millis();
+    let _ = conn.execute(
+        "INSERT INTO jobs (id, chapter_id, status, started_at, finished_at, progress)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5)
+         ON CONFLICT(id) DO UPDATE SET status = excluded.status, finished_at = excluded.finished_at,
+             progress = excluded.progress",
+        rusqlite::params![chapter_id, chapter_id, status, now, progress],
+    );
+}
+
+/// Synthesizes one segment in place (status, audio, duration, error) and
+/// returns the resulting state. Shared by the single-segment and chapter job
+/// commands.
+fn synth_one(
+    app: &tauri::AppHandle,
+    loader: &EngineLoader,
+    conn: &Connection,
+    segment_id: &str,
+) -> CmdResult<SegmentDone> {
+    let data_dir = app_data(app)?;
+    let segment = load_segment(conn, segment_id)?;
 
     let engine_id = match segment.engine_id.clone() {
         Some(id) => id,
-        None => default_engine_id(&conn)?
-            .ok_or_else(|| "no TTS engine installed".to_string())?,
+        None => default_engine_id(conn)?.ok_or_else(|| "no TTS engine installed".to_string())?,
     };
 
     let engine_dir = store::engine_dir(&data_dir, &engine_id);
@@ -592,68 +738,203 @@ pub async fn synth_segment(
     Ok(done)
 }
 
-/// Marks a segment as generating/pending before synthesis starts so the UI
-/// can show progress even when a synth call is still running.
+/// Generates every segment of a chapter that is not `done` yet, in order.
+/// Resume-friendly: it always starts from the first unfinished segment, so
+/// calling it again after Stop or an app restart picks up where it left off.
+/// Emits `segment-progress` per segment and `chapter-job-done` at the end.
 #[tauri::command]
-pub async fn set_segment_status(
+pub async fn generate_chapter(
     app: tauri::AppHandle,
-    segment_id: String,
-    status: String,
-) -> CmdResult<()> {
-    if !matches!(status.as_str(), "pending" | "queued" | "generating" | "skipped") {
-        return Err(format!("invalid status: {status}"));
+    loader: State<'_, EngineLoader>,
+    gate: State<'_, GenerationGate>,
+    chapter_id: String,
+) -> CmdResult<Vec<SegmentDone>> {
+    {
+        let mut running = gate.0.lock().map_err(|e| e.to_string())?;
+        if running.is_some() {
+            return Err("another generation job is already running".into());
+        }
+        *running = Some(chapter_id.clone());
     }
+
+    let result = (|| -> CmdResult<Vec<SegmentDone>> {
+        let conn = open_worker_db(&app)?;
+        let total: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM segments WHERE chapter_id = ?1",
+                [&chapter_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+
+        // Only segments that still need audio. Errors are retried too.
+        let pending: Vec<(String, i64)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, idx FROM segments
+                     WHERE chapter_id = ?1 AND status IN ('pending', 'queued', 'error', 'generating', 'skipped')
+                     ORDER BY idx ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([&chapter_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+
+        update_job_progress(&conn, &chapter_id);
+        let mut results: Vec<SegmentDone> = Vec::with_capacity(pending.len());
+        let mut stopped = false;
+
+        for (segment_id, idx) in pending {
+            // Cooperative stop check.
+            let stop = gate.0.lock().map(|g| g.as_deref() == Some("__stop__")).unwrap_or(false);
+            if stop {
+                stopped = true;
+                break;
+            }
+
+            let _ = conn.execute(
+                "UPDATE segments SET status = 'generating', updated_at = ?1 WHERE id = ?2",
+                rusqlite::params![chrono::Utc::now().timestamp_millis(), segment_id],
+            );
+            let _ = app.emit(
+                "segment-progress",
+                JobProgress {
+                    chapter_id: chapter_id.clone(),
+                    segment_id: segment_id.clone(),
+                    idx,
+                    status: "generating".into(),
+                    done: results.iter().filter(|r| r.status == "done").count() as i64,
+                    total,
+                    error_msg: None,
+                },
+            );
+
+            let done = synth_one(&app, &loader, &conn, &segment_id)?;
+
+            // Increment retry count on failure for diagnostics.
+            if done.status == "error" {
+                let _ = conn.execute(
+                    "UPDATE segments SET retry_count = retry_count + 1 WHERE id = ?1",
+                    [&segment_id],
+                );
+            }
+
+            let done_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM segments WHERE chapter_id = ?1 AND status = 'done'",
+                    [&chapter_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let _ = app.emit(
+                "segment-progress",
+                JobProgress {
+                    chapter_id: chapter_id.clone(),
+                    segment_id: segment_id.clone(),
+                    idx,
+                    status: done.status.clone(),
+                    done: done_count,
+                    total,
+                    error_msg: done.error_msg.clone(),
+                },
+            );
+            results.push(done);
+        }
+
+        finish_job(&conn, &chapter_id, if stopped { "paused" } else { "done" });
+        Ok(results)
+    })();
+
+    {
+        if let Ok(mut running) = gate.0.lock() {
+            *running = None;
+        }
+    }
+
+    match &result {
+        Ok(_) => {
+            let _ = app.emit("chapter-job-done", serde_json::json!({ "chapterId": chapter_id }));
+        }
+        Err(err) => {
+            let _ = app.emit(
+                "chapter-job-done",
+                serde_json::json!({ "chapterId": chapter_id, "error": err }),
+            );
+        }
+    }
+    result
+}
+
+/// Requests the running chapter job to stop after the current segment.
+#[tauri::command]
+pub async fn stop_generation(gate: State<'_, GenerationGate>) -> CmdResult<()> {
+    let mut running = gate.0.lock().map_err(|e| e.to_string())?;
+    if running.is_some() {
+        *running = Some("__stop__".into());
+    }
+    Ok(())
+}
+
+/// Marks a segment as skipped so the job skips it.
+#[tauri::command]
+pub async fn skip_segment(app: tauri::AppHandle, segment_id: String) -> CmdResult<()> {
     let conn = open_worker_db(&app)?;
     let now = chrono::Utc::now().timestamp_millis();
     conn.execute(
-        "UPDATE segments SET status = ?1, updated_at = ?2 WHERE id = ?3",
-        rusqlite::params![status, now, segment_id],
+        "UPDATE segments SET status = 'skipped', updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![now, segment_id],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
 }
 
+/// Saves or reads the last playback position (chapter, segment, ms, speed).
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackState {
+    pub chapter_id: Option<String>,
+    pub segment_id: Option<String>,
+    pub position_ms: i64,
+    pub speed: f64,
+}
+
 #[tauri::command]
-pub async fn read_segment_audio(app: tauri::AppHandle, segment_id: String) -> CmdResult<String> {
-    let data_dir = app_data(&app)?;
+pub async fn get_playback_state(app: tauri::AppHandle) -> CmdResult<PlaybackState> {
     let conn = open_worker_db(&app)?;
-    let rel: Option<String> = conn
-        .query_row("SELECT audio_path FROM segments WHERE id = ?1", [&segment_id], |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    let rel = rel.ok_or_else(|| "segment has no audio".to_string())?;
-    let path = data_dir.join(&rel);
-    let bytes = std::fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    let row = conn
+        .query_row(
+            "SELECT chapter_id, segment_id, position_ms, speed FROM playback_state WHERE id = 1",
+            [],
+            |r| {
+                Ok(PlaybackState {
+                    chapter_id: r.get(0)?,
+                    segment_id: r.get(1)?,
+                    position_ms: r.get(2)?,
+                    speed: r.get(3)?,
+                })
+            },
+        )
+        .ok();
+    Ok(row.unwrap_or(PlaybackState {
+        chapter_id: None,
+        segment_id: None,
+        position_ms: 0,
+        speed: 1.0,
+    }))
 }
 
-/// Absolute path of a segment's WAV (for `convertFileSrc` with the asset
-/// protocol).
 #[tauri::command]
-pub async fn segment_audio_path(app: tauri::AppHandle, segment_id: String) -> CmdResult<Option<String>> {
-    let data_dir = app_data(&app)?;
+pub async fn save_playback_state(app: tauri::AppHandle, state: PlaybackState) -> CmdResult<()> {
     let conn = open_worker_db(&app)?;
-    let rel: Option<String> = conn
-        .query_row("SELECT audio_path FROM segments WHERE id = ?1", [&segment_id], |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    Ok(rel.map(|rel| data_dir.join(rel).to_string_lossy().to_string()))
-}
-
-/// Settings helpers used by the setup flow and the views.
-#[tauri::command]
-pub async fn get_setting(db: State<'_, Db>, key: String) -> CmdResult<Option<String>> {
-    let conn = db.0.lock().map_err(|e| e.to_string())?;
-    Ok(conn
-        .query_row("SELECT value FROM settings WHERE key = ?1", [&key], |r| r.get(0))
-        .ok())
-}
-
-#[tauri::command]
-pub async fn set_setting(db: State<'_, Db>, key: String, value: String) -> CmdResult<()> {
-    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let now = chrono::Utc::now().timestamp_millis();
     conn.execute(
-        "INSERT INTO settings (key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        rusqlite::params![key, value],
+        "INSERT INTO playback_state (id, chapter_id, segment_id, position_ms, speed, updated_at)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(id) DO UPDATE SET chapter_id = excluded.chapter_id, segment_id = excluded.segment_id,
+             position_ms = excluded.position_ms, speed = excluded.speed, updated_at = excluded.updated_at",
+        rusqlite::params![state.chapter_id, state.segment_id, state.position_ms, state.speed, now],
     )
     .map_err(|e| e.to_string())?;
     Ok(())

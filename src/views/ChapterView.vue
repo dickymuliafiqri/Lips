@@ -12,6 +12,8 @@ import {
   RotateCcw,
   AudioLines,
   Clock3,
+  Pause,
+  FastForward,
 } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { useEnginesStore } from '@/stores/engines'
@@ -34,7 +36,7 @@ const chapter = ref<Chapter | null>(null)
 const segments = ref<Segment[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
-/** segmentId -> absolute WAV path, for the mini player */
+/** segmentId -> absolute WAV path, for the player */
 const audioFiles = ref<Record<string, string>>({})
 
 const STATUS_STYLES: Record<SegmentStatus, { chip: string; label: string }> = {
@@ -65,17 +67,23 @@ const statusIcon = (status: SegmentStatus) => {
 
 const doneCount = computed(() => segments.value.filter((s) => s.status === 'done').length)
 const errorCount = computed(() => segments.value.filter((s) => s.status === 'error').length)
+const pendingCount = computed(
+  () => segments.value.filter((s) => s.status === 'pending' || s.status === 'error').length,
+)
 const totalDuration = computed(() =>
   segments.value.reduce((sum, s) => sum + (s.durationMs ?? 0), 0),
 )
-const canGenerate = computed(() => engines.hasEngine && !generation.running && segments.value.length > 0)
+const canGenerate = computed(() => engines.hasEngine && !generation.running && pendingCount.value > 0)
 const progressLabel = computed(() =>
-  generation.total > 0 ? `${generation.done}/${generation.total}` : `${doneCount.value}/${segments.value.length}`,
+  generation.total > 0 && generation.running
+    ? `${generation.done}/${generation.total}`
+    : `${doneCount.value}/${segments.value.length}`,
 )
 const percentDone = computed(() =>
   segments.value.length ? Math.round((doneCount.value / segments.value.length) * 100) : 0,
 )
 const currentEngineName = computed(() => engines.defaultEngine?.name ?? null)
+const allDone = computed(() => segments.value.length > 0 && doneCount.value === segments.value.length)
 
 async function load() {
   if (!isTauri()) {
@@ -95,10 +103,6 @@ async function load() {
   }
 }
 
-function syncFromGeneration() {
-  segments.value = generation.segments
-}
-
 async function startGeneration() {
   if (!canGenerate.value) return
   error.value = null
@@ -106,14 +110,17 @@ async function startGeneration() {
   await cacheAudioPaths()
 }
 
+async function stopGeneration() {
+  await generation.stop()
+}
+
 async function retrySegment(segmentId: string) {
   await generation.retry(segmentId)
-  syncFromGeneration()
   await cacheAudioPaths()
 }
 
-function stopGeneration() {
-  generation.stop()
+async function skipSegment(segmentId: string) {
+  await generation.skip(segmentId)
 }
 
 async function cacheAudioPaths() {
@@ -131,9 +138,41 @@ async function cacheAudioPaths() {
 }
 
 function playSegment(segment: Segment) {
+  const file = audioFiles.value[segment.id]
+  if (!file) return
   player.fromSegments(segments.value, audioFiles.value)
   const index = player.queue.findIndex((t) => t.segmentId === segment.id)
   if (index >= 0) player.playAt(index)
+}
+
+/** Plays the whole chapter from the first ready paragraph. */
+function playChapter() {
+  player.fromSegments(segments.value, audioFiles.value, 0)
+  if (player.queue.length > 0) player.playAt(0)
+}
+
+/** Resumes from the last saved position if it belongs to this chapter. */
+async function maybeResume() {
+  if (!isTauri()) return
+  const raw = sessionStorage.getItem('lips:resume')
+  if (raw) {
+    try {
+      const saved = JSON.parse(raw) as { chapterId: string | null; segmentId: string | null; positionMs: number }
+      if (saved.chapterId === chapterId.value && saved.segmentId) {
+        await cacheAudioPaths()
+        const seg = segments.value.find((s) => s.id === saved.segmentId && s.status === 'done')
+        const track = player.queue.find((t) => t.segmentId === saved.segmentId)
+        if (seg && track) {
+          player.playAtPosition(track, (saved.positionMs ?? 0) / 1000)
+          sessionStorage.removeItem('lips:resume')
+          return
+        }
+      }
+    } catch {
+      /* ignore malformed state */
+    }
+  }
+  sessionStorage.removeItem('lips:resume')
 }
 
 const isGeneratingSegment = (segment: Segment) => generation.currentSegmentId === segment.id
@@ -141,6 +180,9 @@ const isGeneratingSegment = (segment: Segment) => generation.currentSegmentId ==
 onMounted(async () => {
   await Promise.all([load(), engines.loadAll()])
   await cacheAudioPaths()
+  // Build the chapter queue so Resume can resolve the saved track.
+  player.fromSegments(segments.value, audioFiles.value, 0)
+  await maybeResume()
 })
 watch(chapterId, async () => {
   audioFiles.value = {}
@@ -178,19 +220,32 @@ watch(
         </div>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          v-if="doneCount > 0"
+          class="btn-ghost press"
+          title="Play chapter from the first ready paragraph"
+          @click="playChapter"
+        >
+          <Play :size="15" /> Play chapter
+        </button>
         <button v-if="generation.running" class="press flex items-center gap-2 rounded-full bg-danger/15 px-4 py-2.5 text-sm font-semibold text-danger" @click="stopGeneration">
           <Square :size="14" /> Stop
         </button>
         <div class="group relative">
-          <button
-            class="btn-primary press"
-            :disabled="!canGenerate"
-            @click="startGeneration"
-          >
+          <button class="btn-primary press" :disabled="!canGenerate" @click="startGeneration">
             <Loader2 v-if="generation.running" :size="17" class="animate-spin" />
+            <Pause v-else-if="allDone" :size="17" />
             <Play v-else :size="17" />
-            {{ generation.running ? 'Generating…' : doneCount > 0 ? 'Generate rest' : 'Generate' }}
+            {{
+              generation.running
+                ? 'Generating…'
+                : allDone
+                  ? 'All done'
+                  : doneCount > 0
+                    ? `Continue (${pendingCount} left)`
+                    : 'Generate chapter'
+            }}
           </button>
           <span
             v-if="!engines.hasEngine"
@@ -278,10 +333,18 @@ watch(
             v-if="segment.status === 'error'"
             class="press flex h-8 w-8 items-center justify-center rounded-full bg-danger/10 text-danger hover:bg-danger/20"
             :disabled="generation.running"
-            title="Retry paragraph"
+            :title="generation.running ? 'Stop the chapter job before retrying' : 'Retry paragraph'"
             @click="retrySegment(segment.id)"
           >
             <RotateCcw :size="13" />
+          </button>
+          <button
+            v-if="(segment.status === 'pending' || segment.status === 'error') && generation.running"
+            class="press flex h-8 w-8 items-center justify-center rounded-full bg-surface-2 text-text-muted hover:bg-surface-2/80"
+            title="Skip this paragraph"
+            @click="skipSegment(segment.id)"
+          >
+            <FastForward :size="13" />
           </button>
         </div>
       </li>

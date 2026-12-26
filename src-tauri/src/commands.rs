@@ -8,12 +8,19 @@ use uuid::Uuid;
 /// on top of whatever tauri-plugin-sql's migrator already applied.
 pub const SCHEMA: &str = include_str!("../migrations/schema.sql");
 
+/// v2 migration: generation control, per-segment progress, playback position.
+pub const SCHEMA_V2: &str = include_str!("../migrations/v2.sql");
+
 /// One migration entry, shared by the tauri-plugin-sql migrator and the Rust
 /// fallback runner so both paths apply exactly the same SQL exactly once.
-pub const MIGRATION_VERSION: i64 = 1;
+pub const MIGRATION_VERSION: i64 = 2;
 pub const MIGRATION_DESCRIPTION: &str = "initial schema";
 
 pub struct Db(pub Mutex<Connection>);
+
+/// Cooperative stop flag for the active chapter generation job.
+#[derive(Default)]
+pub struct GenerationGate(pub std::sync::Mutex<Option<String>>);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,7 +86,42 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
     if user_version >= MIGRATION_VERSION {
         return Ok(());
     }
-    conn.execute_batch(SCHEMA).map_err(|e| format!("schema: {e}"))?;
+    if user_version < 1 {
+        conn.execute_batch(SCHEMA).map_err(|e| format!("schema: {e}"))?;
+    }
+    if user_version < 2 {
+        // ALTER TABLE ADD COLUMN is not idempotent; skip if v2 already ran.
+        let has_col: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('segments') WHERE name = 'retry_count'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let sql = if has_col > 0 {
+            // Only the idempotent parts remain.
+            "\
+CREATE TABLE IF NOT EXISTS playback_state (
+  id          INTEGER PRIMARY KEY CHECK (id = 1),
+  chapter_id  TEXT,
+  segment_id  TEXT,
+  position_ms INTEGER NOT NULL DEFAULT 0,
+  speed       REAL NOT NULL DEFAULT 1.0,
+  updated_at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+  id         TEXT PRIMARY KEY,
+  chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+  status     TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  progress   INTEGER NOT NULL DEFAULT 0
+);"
+        } else {
+            SCHEMA_V2
+        };
+        conn.execute_batch(sql).map_err(|e| format!("schema v2: {e}"))?;
+    }
     conn.execute_batch(&format!("PRAGMA user_version = {MIGRATION_VERSION};"))
         .map_err(|e| format!("user_version set: {e}"))?;
     Ok(())

@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { BookOpen, Disc3, FolderDown, Settings } from 'lucide-vue-next'
 import MiniPlayer from '@/components/player/MiniPlayer.vue'
+import PlaybackPersistence from '@/components/player/PlaybackPersistence.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -90,6 +91,7 @@ function tapLogo() {
 
     <!-- Bottom bar: mini player (above) + mobile nav, on every screen size -->
     <div class="fixed inset-x-0 bottom-0 z-30 md:left-60" style="padding-bottom: env(safe-area-inset-bottom)">
+      <PlaybackPersistence v-if="!isSetup" />
       <MiniPlayer v-if="!isSetup" />
       <nav
         v-if="!isSetup"

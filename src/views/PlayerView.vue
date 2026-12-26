@@ -1,42 +1,78 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { usePlayerStore } from '@/stores/player'
 import { formatDuration } from '@/lib/format'
+import { ListMusic, Pause, Play } from 'lucide-vue-next'
 
 const player = usePlayerStore()
+
+const totalMs = computed(() =>
+  player.queue.reduce((sum, t) => sum + (t.durationMs ?? 0), 0),
+)
 </script>
 
 <template>
   <div class="mx-auto w-full max-w-4xl px-4 py-6 md:px-8 md:py-10">
-    <header>
-      <div class="eyebrow">Listen</div>
-      <h1 class="font-display mt-1 text-3xl font-semibold md:text-4xl">Player</h1>
-      <p class="mt-1 text-sm text-text-muted">Everything you have queued, in one place.</p>
+    <header class="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <div class="eyebrow">Listen</div>
+        <h1 class="font-display mt-1 text-3xl font-semibold md:text-4xl">Player</h1>
+        <p class="mt-1 text-sm text-text-muted">Everything you have queued, in one place.</p>
+      </div>
+      <div v-if="player.queue.length" class="flex items-center gap-1.5 text-xs text-text-muted">
+        <span class="chip chip-muted">{{ player.queue.length }} paragraphs</span>
+        <span v-if="totalMs" class="chip chip-muted">{{ formatDuration(totalMs) }}</span>
+      </div>
     </header>
 
     <div
       v-if="player.queue.length === 0"
       class="mt-8 flex flex-col items-center rounded-3xl border border-dashed border-border bg-surface/60 px-6 py-16 text-center"
     >
-      <h2 class="font-display text-xl font-semibold">Nothing queued</h2>
+      <div class="flex h-14 w-14 items-center justify-center rounded-2xl bg-marmalade/15 text-marmalade-600">
+        <ListMusic :size="26" :stroke-width="1.8" />
+      </div>
+      <h2 class="font-display mt-4 text-xl font-semibold">Nothing queued</h2>
       <p class="mt-1 max-w-md text-sm text-text-muted">
         Open a chapter and press play on any paragraph that is ready. It lands here and keeps playing down the chapter.
       </p>
     </div>
 
-    <ol v-else class="mt-6 flex flex-col gap-2">
-      <li
-        v-for="(item, index) in player.queue"
-        :key="item.segmentId"
-        class="card press flex cursor-pointer items-center gap-3 p-3.5"
-        :class="player.current?.segmentId === item.segmentId ? '!border-marmalade bg-marmalade/5' : ''"
-        @click="player.playAt(index)"
-      >
-        <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-surface-2 font-mono text-xs font-bold text-text-muted">
-          {{ index + 1 }}
-        </span>
-        <span class="min-w-0 flex-1 truncate text-sm">{{ item.text }}</span>
-        <span class="chip chip-muted tabular-nums">{{ formatDuration(item.durationMs) }}</span>
-      </li>
-    </ol>
+    <template v-else>
+      <div class="card mt-6 flex flex-wrap items-center gap-3 p-4">
+        <button
+          class="press flex h-12 w-12 items-center justify-center rounded-full bg-marmalade text-accent-contrast"
+          :aria-label="player.playing ? 'Pause' : 'Play'"
+          @click="player.toggle()"
+        >
+          <Pause v-if="player.playing" :size="20" />
+          <Play v-else :size="20" class="translate-x-0.5" />
+        </button>
+        <div class="min-w-0 flex-1">
+          <div class="truncate text-sm font-medium">{{ player.current?.text ?? 'Pick a paragraph' }}</div>
+          <div class="mt-0.5 text-xs text-text-muted tabular-nums">
+            {{ formatDuration(player.currentTime * 1000) }} /
+            {{ formatDuration(player.current?.durationMs) }} · {{ player.speed }}×
+          </div>
+        </div>
+      </div>
+
+      <ol class="mt-4 flex flex-col gap-2">
+        <li
+          v-for="(item, index) in player.queue"
+          :key="item.segmentId"
+          class="card press flex cursor-pointer items-center gap-3 p-3.5"
+          :class="player.current?.segmentId === item.segmentId ? '!border-marmalade bg-marmalade/5' : ''"
+          @click="player.playAt(index)"
+        >
+          <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-surface-2 font-mono text-xs font-bold text-text-muted">
+            {{ item.idx + 1 }}
+          </span>
+          <span class="min-w-0 flex-1 truncate text-sm">{{ item.text }}</span>
+          <span class="chip chip-muted tabular-nums">{{ formatDuration(item.durationMs) }}</span>
+          <Play v-if="player.current?.segmentId === item.segmentId && player.playing" :size="13" class="shrink-0 text-marmalade-600" />
+        </li>
+      </ol>
+    </template>
   </div>
 </template>

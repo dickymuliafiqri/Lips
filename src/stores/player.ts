@@ -12,9 +12,9 @@ export interface PlayerTrack {
 }
 
 /**
- * Queue of finished segments for the mini player.
- * Playback itself lives in the <audio> element of MiniPlayer; this store owns
- * the queue, the current index and play state.
+ * Queue of finished segments plus playback state.
+ * Playback itself lives in the <audio> element owned by useAudioPlayer; this
+ * store owns the queue, the current index, play state and the user's speed.
  */
 export const usePlayerStore = defineStore('player', () => {
   const queue = ref<PlayerTrack[]>([])
@@ -22,6 +22,9 @@ export const usePlayerStore = defineStore('player', () => {
   const playing = ref(false)
   const currentTime = ref(0)
   const duration = ref(0)
+  const speed = ref(1)
+  /** segmentId waiting for a seek once its audio element has the source */
+  const pendingSeek = ref<number | null>(null)
 
   const current = computed<PlayerTrack | null>(() => queue.value[index.value] ?? null)
   const hasNext = computed(() => index.value < queue.value.length - 1)
@@ -46,12 +49,40 @@ export const usePlayerStore = defineStore('player', () => {
     setQueue(tracks, startAt)
   }
 
+  /** Adds a freshly generated track to the queue (keeps order by idx) if absent. */
+  function upsertTrack(track: PlayerTrack) {
+    if (queue.value.some((t) => t.segmentId === track.segmentId)) return
+    const next = [...queue.value, track].sort((a, b) => a.idx - b.idx)
+    queue.value = next
+  }
+
   function playAt(nextIndex: number) {
     if (nextIndex < 0 || nextIndex >= queue.value.length) return
     index.value = nextIndex
     currentTime.value = 0
     duration.value = 0
+    pendingSeek.value = null
     playing.value = true
+  }
+
+  /** Starts playing a track at an optional position (seconds). */
+  function playAtPosition(track: PlayerTrack, seconds: number) {
+    const found = queue.value.findIndex((t) => t.segmentId === track.segmentId)
+    if (found < 0) {
+      queue.value = [...queue.value, track].sort((a, b) => a.idx - b.idx)
+      index.value = queue.value.findIndex((t) => t.segmentId === track.segmentId)
+    } else {
+      index.value = found
+    }
+    currentTime.value = seconds
+    pendingSeek.value = seconds
+    playing.value = true
+  }
+
+  function consumePendingSeek(): number | null {
+    const v = pendingSeek.value
+    pendingSeek.value = null
+    return v
   }
 
   function play(segmentId?: string) {
@@ -93,10 +124,16 @@ export const usePlayerStore = defineStore('player', () => {
     else playing.value = false
   }
 
+  function setSpeed(value: number) {
+    speed.value = Math.min(2.5, Math.max(0.5, value))
+  }
+
   function clear() {
     queue.value = []
     index.value = -1
     playing.value = false
+    currentTime.value = 0
+    duration.value = 0
   }
 
   return {
@@ -105,18 +142,23 @@ export const usePlayerStore = defineStore('player', () => {
     playing,
     currentTime,
     duration,
+    speed,
     current,
     hasNext,
     hasPrev,
     setQueue,
     fromSegments,
+    upsertTrack,
     play,
     playAt,
+    playAtPosition,
+    consumePendingSeek,
     pause,
     toggle,
     next,
     prev,
     handleEnded,
+    setSpeed,
     clear,
   }
 })
