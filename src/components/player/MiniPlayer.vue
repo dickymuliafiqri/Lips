@@ -13,15 +13,29 @@ const MIN_SPEED = 0.5
 const MAX_SPEED = 2.5
 const speedOpen = ref(false)
 
-/** 0..1 position of the knob for the current speed. */
-const tilt = computed(() => (player.speed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED))
+/**
+ * The slider is laid out symmetrically around 1x: the left half spans
+ * 0.5x-1x and the right half 1x-2.5x, so "1x" sits exactly under the center
+ * marker and the knob is at 50% for the default speed.
+ */
+const tilt = computed(() => {
+  const s = player.speed
+  if (s <= 1) return 0.5 * ((s - MIN_SPEED) / (1 - MIN_SPEED))
+  return 0.5 + 0.5 * ((s - 1) / (MAX_SPEED - 1))
+})
+
+/** Inverse of `tilt`: 0..1 position on the track -> speed. */
+function speedFromRatio(ratio: number): number {
+  const r = Math.min(1, Math.max(0, ratio))
+  if (r <= 0.5) return MIN_SPEED + (r / 0.5) * (1 - MIN_SPEED)
+  return 1 + ((r - 0.5) / 0.5) * (MAX_SPEED - 1)
+}
 
 /** Drag the knob: the pointer x position across the track sets the speed. */
 function dragSpeed(event: PointerEvent) {
   const el = event.currentTarget as HTMLElement
   const rect = el.getBoundingClientRect()
-  const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-  const speed = MIN_SPEED + ratio * (MAX_SPEED - MIN_SPEED)
+  const speed = speedFromRatio((event.clientX - rect.left) / rect.width)
   player.setSpeed(Math.round(speed * 20) / 20)
 }
 
@@ -54,7 +68,7 @@ function endDrag() {
 </script>
 
 <template>
-  <div v-if="player.current" class="border-t border-border bg-surface/95 backdrop-blur">
+  <div v-if="player.current" class="border-t border-border bg-surface">
     <audio
       :ref="(el) => bind(el as HTMLAudioElement | null)"
       data-mini-player
@@ -93,8 +107,8 @@ function endDrag() {
       </div>
 
       <div class="flex shrink-0 items-center gap-0.5">
-        <!-- Speed tilt -->
-        <div class="relative">
+        <!-- Speed tilt: panel opens centered above the button -->
+        <div class="relative flex items-center justify-center">
           <button
             class="press flex items-center gap-1 rounded-full px-2 py-1.5 text-[11px] font-semibold text-text-muted hover:bg-surface-2"
             title="Playback speed (drag the tilt)"
@@ -105,9 +119,11 @@ function endDrag() {
             {{ player.speed.toFixed(2).replace(/0$/, '') }}×
           </button>
 
+          <!-- Centered above the player bar (fixed so it never overflows the
+               screen edge on mobile, where the button sits near the right). -->
           <div
             v-if="speedOpen"
-            class="absolute bottom-full right-0 z-40 mb-2 w-64 rounded-2xl border border-border bg-surface p-3 shadow-xl"
+            class="fixed bottom-36 left-1/2 z-40 w-64 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-border bg-surface p-3 shadow-xl md:bottom-24"
           >
             <div class="flex items-center justify-between text-[11px] font-semibold text-text-muted">
               <span>Speed</span>

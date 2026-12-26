@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { call, isTauri } from '@/lib/tauri'
+import { usePlayerStore } from '@/stores/player'
 import type { Segment, SegmentDone, SegmentEffort } from '@/lib/types'
 
 interface JobProgress {
@@ -27,6 +28,7 @@ export const useGenerationStore = defineStore('generation', () => {
   const currentSegmentId = ref<string | null>(null)
   const lastError = ref<string | null>(null)
   const segments = ref<Segment[]>([])
+  const player = usePlayerStore()
   /** Picker values applied to every not-yet-made paragraph by the job. */
   const generationEngineId = ref<string | null>(null)
   const generationEffort = ref<string | null>(null)
@@ -52,6 +54,22 @@ export const useGenerationStore = defineStore('generation', () => {
     seg.voiceId = doneEvent.voiceId
     seg.errorMsg = doneEvent.errorMsg
     seg.updatedAt = Date.now()
+    // A freshly generated paragraph becomes playable right away, so the player
+    // can keep going into it while the rest of the chapter still generates.
+    if (doneEvent.status === 'done' && doneEvent.audioFile) {
+      const onChapter = !chapterId.value || !player.chapterId || player.chapterId === doneEvent.chapterId
+      if (onChapter) {
+        player.addGenerated({
+          segmentId: doneEvent.segmentId,
+          chapterId: doneEvent.chapterId,
+          idx: doneEvent.idx,
+          text: seg.text,
+          audioFile: doneEvent.audioFile,
+          durationMs: doneEvent.durationMs,
+          updatedAt: seg.updatedAt,
+        })
+      }
+    }
   }
 
   async function attachListeners() {

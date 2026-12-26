@@ -27,8 +27,15 @@ export const usePlayerStore = defineStore('player', () => {
   const speed = ref(1)
   /** segmentId waiting for a seek once its audio element has the source */
   const pendingSeek = ref<number | null>(null)
+  /**
+   * True when playback reached the end of the queue while more paragraphs
+   * are still being generated for the same chapter. The next generated
+   * paragraph then resumes playback automatically instead of stopping.
+   */
+  const endedWaitingForNext = ref(false)
 
   const current = computed<PlayerTrack | null>(() => queue.value[index.value] ?? null)
+  const chapterId = computed(() => current.value?.chapterId ?? null)
   const hasNext = computed(() => index.value < queue.value.length - 1)
   const hasPrev = computed(() => index.value > 0)
   const progressPercent = computed(() => {
@@ -37,6 +44,7 @@ export const usePlayerStore = defineStore('player', () => {
   })
 
   function setQueue(tracks: PlayerTrack[], startAt = 0) {
+    endedWaitingForNext.value = false
     queue.value = tracks
     index.value = tracks.length > 0 ? Math.min(startAt, tracks.length - 1) : -1
   }
@@ -56,15 +64,44 @@ export const usePlayerStore = defineStore('player', () => {
     setQueue(tracks, startAt)
   }
 
-  /** Adds a freshly generated track to the queue (keeps order by idx) if absent. */
+  /**
+   * Adds a freshly generated track to the queue in idx order.
+   * If the same segment was re-rendered, its track is refreshed in place and
+   * the current index is kept, so playback never jumps.
+   */
+  function addGenerated(track: PlayerTrack) {
+    const existing = queue.value.findIndex((t) => t.segmentId === track.segmentId)
+    if (existing >= 0) {
+      queue.value[existing] = { ...track }
+      return
+    }
+    // Fast path: generated tracks come in ascending idx order, append without
+    // re-sorting so the queue array is not recreated on every paragraph.
+    const last = queue.value[queue.value.length - 1]
+    if (!last || last.idx <= track.idx) {
+      queue.value.push(track)
+    } else {
+      queue.value = [...queue.value, track].sort((a, b) => a.idx - b.idx)
+    }
+    // Playback was waiting at the end of the queue for this chapter: continue
+    // with the freshly generated paragraph instead of staying stopped.
+    if (endedWaitingForNext.value && current.value && track.chapterId === current.value.chapterId) {
+      const at = queue.value.findIndex((t) => t.segmentId === track.segmentId)
+      if (at > index.value) {
+        endedWaitingForNext.value = false
+        playAt(at)
+      }
+    }
+  }
+
+  /** Kept for compatibility: adds a track if absent, in idx order. */
   function upsertTrack(track: PlayerTrack) {
-    if (queue.value.some((t) => t.segmentId === track.segmentId)) return
-    const next = [...queue.value, track].sort((a, b) => a.idx - b.idx)
-    queue.value = next
+    addGenerated(track)
   }
 
   function playAt(nextIndex: number) {
     if (nextIndex < 0 || nextIndex >= queue.value.length) return
+    endedWaitingForNext.value = false
     index.value = nextIndex
     currentTime.value = 0
     duration.value = 0
@@ -74,6 +111,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   /** Starts playing a track at an optional position (seconds). */
   function playAtPosition(track: PlayerTrack, seconds: number) {
+    endedWaitingForNext.value = false
     const found = queue.value.findIndex((t) => t.segmentId === track.segmentId)
     if (found < 0) {
       queue.value = [...queue.value, track].sort((a, b) => a.idx - b.idx)
@@ -93,6 +131,7 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function play(segmentId?: string) {
+    endedWaitingForNext.value = false
     if (segmentId) {
       const found = queue.value.findIndex((t) => t.segmentId === segmentId)
       if (found >= 0) {
@@ -105,6 +144,7 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function pause() {
+    endedWaitingForNext.value = false
     playing.value = false
   }
 
@@ -125,10 +165,17 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
-  /** Called by <audio> on ended: advance to the next done segment. */
+  /**
+   * Called by <audio> on ended: advance to the next done segment. When the
+   * queue is exhausted, remember that we were playing so a paragraph that
+   * finishes generating a moment later continues automatically.
+   */
   function handleEnded() {
     if (hasNext.value) playAt(index.value + 1)
-    else playing.value = false
+    else {
+      playing.value = false
+      if (current.value) endedWaitingForNext.value = true
+    }
   }
 
   function setSpeed(value: number) {
@@ -136,6 +183,7 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function clear() {
+    endedWaitingForNext.value = false
     queue.value = []
     index.value = -1
     playing.value = false
@@ -151,11 +199,14 @@ export const usePlayerStore = defineStore('player', () => {
     duration,
     speed,
     current,
+    chapterId,
+    endedWaitingForNext,
     hasNext,
     hasPrev,
     progressPercent,
     setQueue,
     fromSegments,
+    addGenerated,
     upsertTrack,
     play,
     playAt,

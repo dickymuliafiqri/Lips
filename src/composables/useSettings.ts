@@ -6,7 +6,6 @@ export interface ReadingSettings {
   exportGapMs: number
   autoplayNextChapter: boolean
   defaultExportFormat: 'mp3' | 'wav'
-  alignAfterGenerate: boolean
 }
 
 const DEFAULTS: ReadingSettings = {
@@ -14,8 +13,6 @@ const DEFAULTS: ReadingSettings = {
   exportGapMs: 500,
   autoplayNextChapter: false,
   defaultExportFormat: 'mp3',
-  // No aligner is installed by default; the setting only matters once one is.
-  alignAfterGenerate: false,
 }
 
 const STORAGE_KEY = 'lips.reading'
@@ -33,7 +30,6 @@ async function persistDb() {
     ['export_gap_ms', String(settings.value.exportGapMs)],
     ['autoplay_next_chapter', String(settings.value.autoplayNextChapter)],
     ['default_export_format', settings.value.defaultExportFormat],
-    ['align_after_generate', String(settings.value.alignAfterGenerate)],
   ]
   for (const [key, value] of entries) {
     try {
@@ -58,14 +54,13 @@ export async function loadReadingSettings() {
   if (isTauri()) {
     try {
       const pairs = await call<[string, string][]>('get_settings', {
-        keys: ['default_speed', 'export_gap_ms', 'autoplay_next_chapter', 'default_export_format', 'align_after_generate'],
+        keys: ['default_speed', 'export_gap_ms', 'autoplay_next_chapter', 'default_export_format'],
       })
       const map = new Map(pairs)
       if (map.has('default_speed')) settings.value.defaultSpeed = Number(map.get('default_speed')) || 1
       if (map.has('export_gap_ms')) settings.value.exportGapMs = Number(map.get('export_gap_ms')) || 500
       if (map.has('autoplay_next_chapter')) settings.value.autoplayNextChapter = map.get('autoplay_next_chapter') === 'true'
       if (map.has('default_export_format')) settings.value.defaultExportFormat = map.get('default_export_format') === 'wav' ? 'wav' : 'mp3'
-      if (map.has('align_after_generate')) settings.value.alignAfterGenerate = map.get('align_after_generate') !== 'false'
     } catch {
       /* keep local values */
     }

@@ -33,6 +33,10 @@
   --danger: #d9433f;
   --success: #2f8f5b;
   --ink: #2a1c0c;
+  /* safe-area insets (notched status bar, gesture bar), 0 on desktop */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  color-scheme: light;
 }
 
 .dark {
@@ -48,6 +52,15 @@
   --danger: #ff6b66;
   --success: #62c58f;
   --ink: #f7ecdc;
+  color-scheme: dark;
+}
+
+:root {
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
 }
 
 @theme inline {
@@ -78,6 +91,15 @@ body {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   overscroll-behavior: none;
+}
+
+/* Android edge-to-edge: keep content clear of the status bar and gesture bar. */
+.safe-top {
+  padding-top: var(--safe-top);
+}
+
+.safe-bottom {
+  padding-bottom: var(--safe-bottom);
 }
 
 ::selection {

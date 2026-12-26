@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, AudioLines, BookText, FolderPlus, Plus, Upload, X } from 'lucide-vue-next'
+import { ArrowLeft, BookText, FolderPlus, Plus, Upload, X } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { formatCount, formatDate } from '@/lib/format'
 import { splitParagraphs, truncate } from '@/lib/text'
@@ -30,9 +30,8 @@ const volumeTitle = ref('')
 
 const splitResult = computed(() => splitParagraphs(form.value.text))
 const canSave = computed(() => form.value.title.trim().length > 0 && splitResult.value.length > 0)
-const totalSegments = computed(() => chapters.value.reduce((sum, c) => sum + c.segmentCount, 0))
 
-/** Chapters grouped by volume id (chapters without a volume go to "unfiled"). */
+/** Chapters grouped by volume id. */
 const grouped = computed(() => {
   const map = new Map<string, Chapter[]>()
   for (const chapter of chapters.value) {
@@ -42,8 +41,6 @@ const grouped = computed(() => {
   }
   return map
 })
-
-const hasVolumes = computed(() => volumes.value.length > 0)
 
 async function load() {
   if (!isTauri()) {
@@ -66,7 +63,12 @@ async function load() {
 onMounted(load)
 watch(bookId, load)
 
+/** Chapters can only be added inside a volume. */
 function openNewChapter(volume?: Volume) {
+  if (volumes.value.length === 0) {
+    openNewVolume()
+    return
+  }
   saveError.value = null
   form.value = {
     title: `Chapter ${chapters.value.length + 1}`,
@@ -83,9 +85,11 @@ function openNewVolume() {
 
 async function submitVolume() {
   try {
-    await store.createVolume(bookId.value, volumeTitle.value.trim() || `Volume ${volumes.value.length + 1}`)
+    const volume = await store.createVolume(bookId.value, volumeTitle.value.trim() || `Volume ${volumes.value.length + 1}`)
     volumeDialogOpen.value = false
     await load()
+    // Right after a volume exists, offer to put a chapter in it.
+    openNewChapter(volume)
   } catch (e) {
     saveError.value = String(e)
   }
@@ -110,8 +114,7 @@ async function submitChapter() {
   saveError.value = null
   try {
     let volumeId = form.value.volumeId
-    // A book with volumes always files a new chapter somewhere.
-    if (volumes.value.length > 0 && !volumeId) volumeId = volumes.value[0]?.id ?? null
+    if (!volumeId) volumeId = volumes.value[0]?.id ?? null
     const chapter = await store.createChapter(
       bookId.value,
       form.value.title.trim() || 'Untitled',
@@ -143,64 +146,57 @@ function chaptersOf(volumeId: string): Chapter[] {
 
     <header class="flex flex-wrap items-start justify-between gap-4">
       <div class="min-w-0">
-        <div class="eyebrow">Book</div>
+        <div class="eyebrow">Novel</div>
         <h1 class="font-display mt-1 truncate text-3xl font-semibold md:text-4xl">
-          {{ book?.title || 'Book' }}
+          {{ book?.title || 'Novel' }}
         </h1>
         <p class="mt-1 text-sm text-text-muted">
           {{ book?.author || 'Unknown author' }}
-          <span v-if="chapters.length">
-            · {{ formatCount(volumes.length, 'volume') }} · {{ formatCount(chapters.length, 'chapter') }} · {{ formatCount(totalSegments, 'segment') }}
+          <span v-if="volumes.length">
+            · {{ formatCount(volumes.length, 'volume') }} · {{ formatCount(chapters.length, 'chapter') }}
           </span>
         </p>
       </div>
-      <div class="flex shrink-0 items-center gap-1.5">
-        <button class="btn-ghost press !py-2 !text-xs" @click="openNewVolume">
-          <FolderPlus :size="14" /> New volume
-        </button>
-        <button class="btn-primary press shrink-0" @click="openNewChapter()">
-          <Plus :size="18" :stroke-width="2.4" /> New chapter
-        </button>
-      </div>
+      <button class="btn-primary press shrink-0" @click="openNewVolume">
+        <FolderPlus :size="17" :stroke-width="2.4" /> New volume
+      </button>
     </header>
 
-    <div v-if="loading" class="mt-8 text-sm text-text-muted">Opening chapters…</div>
+    <div v-if="loading" class="mt-8 text-sm text-text-muted">Opening volumes…</div>
     <div v-else-if="error" class="mt-6 rounded-2xl border border-danger/40 bg-danger/10 p-4 text-sm text-danger">
       {{ error }}
     </div>
+
+    <!-- Empty: no volumes yet -->
     <div
-      v-else-if="chapters.length === 0 && volumes.length === 0"
+      v-else-if="volumes.length === 0 && chapters.length === 0"
       class="mt-10 flex flex-col items-center rounded-3xl border border-dashed border-border bg-surface/60 px-6 py-16 text-center"
     >
       <div class="flex h-14 w-14 items-center justify-center rounded-2xl bg-marmalade/15 text-marmalade-600">
         <BookText :size="28" :stroke-width="1.8" />
       </div>
-      <h2 class="font-display mt-4 text-xl font-semibold">No chapters yet</h2>
+      <h2 class="font-display mt-4 text-xl font-semibold">No volumes yet</h2>
       <p class="mt-1 max-w-sm text-sm text-text-muted">
-        Add the first chapter by pasting text or loading a .txt file. You can group chapters into volumes later.
+        A novel is made of volumes, and each volume holds chapters. Start with a volume.
       </p>
-      <button class="btn-primary press mt-6" @click="openNewChapter()">
-        <Plus :size="16" :stroke-width="2.4" /> New chapter
+      <button class="btn-primary press mt-6" @click="openNewVolume">
+        <FolderPlus :size="16" :stroke-width="2.4" /> Create first volume
       </button>
     </div>
 
     <template v-else>
       <!-- Volumes with their chapters -->
-      <section
-        v-for="volume in volumes"
-        :key="volume.id"
-        class="mt-6"
-      >
+      <section v-for="volume in volumes" :key="volume.id" class="mt-6">
         <div class="flex items-center justify-between gap-3">
-          <h2 class="flex items-center gap-2 text-sm font-semibold">
-            <span class="chip chip-accent">Volume {{ volume.idx + 1 }}</span>
+          <h2 class="flex min-w-0 items-center gap-2 text-sm font-semibold">
+            <span class="chip chip-accent shrink-0">Volume {{ volume.idx + 1 }}</span>
             <span class="truncate">{{ volume.title }}</span>
-            <span class="text-xs font-normal text-text-muted">
-              · {{ formatCount(volume.chapterCount, 'chapter') }}
+            <span class="shrink-0 text-xs font-normal text-text-muted">
+              · {{ formatCount(chaptersOf(volume.id).length, 'chapter') }}
             </span>
           </h2>
           <button
-            class="press flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 text-xs font-semibold text-text-muted hover:text-text"
+            class="press flex shrink-0 items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 text-xs font-semibold text-text-muted hover:text-text"
             @click="openNewChapter(volume)"
           >
             <Plus :size="12" /> Chapter
@@ -225,7 +221,6 @@ function chaptersOf(volumeId: string): Chapter[] {
                   <span>{{ formatDate(chapter.updatedAt) }}</span>
                 </div>
               </div>
-              <AudioLines :size="18" class="shrink-0 text-text-muted" :stroke-width="1.8" />
             </button>
           </li>
         </ol>
@@ -234,11 +229,9 @@ function chaptersOf(volumeId: string): Chapter[] {
         </div>
       </section>
 
-      <!-- Chapters without a volume -->
+      <!-- Chapters without a volume (from older data) -->
       <section v-if="chaptersOf('').length > 0" class="mt-6">
-        <h2 class="text-sm font-semibold text-text-muted">
-          {{ hasVolumes ? 'Unfiled chapters' : 'Chapters' }}
-        </h2>
+        <h2 class="text-sm font-semibold text-text-muted">Unfiled chapters</h2>
         <ol class="mt-3 flex flex-col gap-3">
           <li v-for="chapter in chaptersOf('')" :key="chapter.id">
             <button
@@ -257,7 +250,6 @@ function chaptersOf(volumeId: string): Chapter[] {
                   <span>{{ formatDate(chapter.updatedAt) }}</span>
                 </div>
               </div>
-              <AudioLines :size="18" class="shrink-0 text-text-muted" :stroke-width="1.8" />
             </button>
           </li>
         </ol>
@@ -265,14 +257,14 @@ function chaptersOf(volumeId: string): Chapter[] {
     </template>
   </div>
 
-  <!-- New chapter dialog -->
+  <!-- New chapter dialog (only reachable inside a volume) -->
   <Teleport to="body">
     <div v-if="dialogOpen" class="sheet-backdrop" @click.self="closeDialog">
       <div class="sheet">
         <div class="flex items-center justify-between border-b border-border px-5 py-4">
           <div>
             <h2 class="font-display text-xl font-semibold">New chapter</h2>
-            <p class="mt-0.5 text-xs text-text-muted">In {{ book?.title || 'this book' }}</p>
+            <p class="mt-0.5 text-xs text-text-muted">In {{ book?.title || 'this novel' }}</p>
           </div>
           <button class="rounded-full p-2 text-text-muted hover:bg-surface-2" @click="closeDialog">
             <X :size="18" />
@@ -285,7 +277,7 @@ function chaptersOf(volumeId: string): Chapter[] {
               <span class="mb-1 block font-medium">Chapter title</span>
               <input v-model="form.title" class="field" />
             </label>
-            <label v-if="volumes.length > 0" class="block text-sm">
+            <label class="block text-sm">
               <span class="mb-1 block font-medium">Volume</span>
               <select v-model="form.volumeId" class="field">
                 <option v-for="volume in volumes" :key="volume.id" :value="volume.id">
@@ -359,7 +351,7 @@ function chaptersOf(volumeId: string): Chapter[] {
             <input v-model="volumeTitle" class="field" placeholder="Volume 1" @keyup.enter="submitVolume" />
           </label>
           <p class="mt-2 text-xs text-text-muted">
-            A volume groups chapters. New chapters added inside a volume go to it automatically.
+            A volume groups chapters. After creating one, you can add its first chapter right away.
           </p>
         </div>
         <div class="flex items-center justify-end gap-2 border-t border-border px-5 py-4">

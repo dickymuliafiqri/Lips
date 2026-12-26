@@ -19,7 +19,14 @@ const isDark = computed(() => (mode.value === 'system' ? systemDark.value : mode
 function apply() {
   if (typeof document === 'undefined') return
   document.documentElement.classList.toggle('dark', isDark.value)
+  document.documentElement.style.colorScheme = isDark.value ? 'dark' : 'light'
+  const meta = document.querySelector('meta[name="theme-color"]')
+  if (meta) meta.setAttribute('content', isDark.value ? '#151008' : '#fffaf3')
 }
+
+// Apply immediately on module load so the very first paint already has the
+// right theme (no white flash on a dark system when mode is "system").
+apply()
 
 watch([mode, isDark], () => {
   localStorage.setItem(STORAGE_KEY, mode.value)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
@@ -60,7 +60,6 @@ const selectionTouched = ref(false)
 const followEnabled = ref(true)
 const listEl = ref<HTMLElement | null>(null)
 const cardEls = new Map<string, HTMLElement>()
-let lastFollowed: string | null = null
 let programmaticScroll = false
 let scrollTimer: number | null = null
 
@@ -88,7 +87,7 @@ function toggleFollow() {
 /** Any real user scroll turns follow off; re-enable from the button. */
 function onUserScroll() {
   if (programmaticScroll) return
-  if (followEnabled.value && lastFollowed) {
+  if (followEnabled.value) {
     followEnabled.value = false
   }
 }
@@ -109,7 +108,6 @@ function onKeydown(event: KeyboardEvent) {
 watch(
   () => player.current?.segmentId,
   (id) => {
-    lastFollowed = id ?? null
     if (followEnabled.value && id) scrollToActive(true)
   },
 )
@@ -429,22 +427,68 @@ function playChapter() {
   if (player.queue.length > 0) player.playAt(0)
 }
 
-/** Resumes from the last saved position if it belongs to this chapter. */
+/**
+ * Last played paragraph per chapter, so each chapter remembers its own spot.
+ * Stored in localStorage (survives closing the app) and mirrored to the DB
+ * playback_state for the most recent one.
+ */
+interface ChapterSpot {
+  segmentId: string
+  idx: number
+  positionMs: number
+  updatedAt: number
+}
+const SPOTS_KEY = 'lips.chapter-spots'
+
+function readSpots(): Record<string, ChapterSpot> {
+  try {
+    return JSON.parse(localStorage.getItem(SPOTS_KEY) ?? '{}') as Record<string, ChapterSpot>
+  } catch {
+    return {}
+  }
+}
+
+function writeSpots(spots: Record<string, ChapterSpot>) {
+  try {
+    localStorage.setItem(SPOTS_KEY, JSON.stringify(spots))
+  } catch {
+    /* storage full: not fatal */
+  }
+}
+
+function saveSpot(chapterKey: string, spot: ChapterSpot) {
+  const spots = readSpots()
+  spots[chapterKey] = spot
+  writeSpots(spots)
+}
+
+function loadSpot(chapterKey: string): ChapterSpot | null {
+  return readSpots()[chapterKey] ?? null
+}
+
+/** Resumes the last position of this chapter (never interrupts other audio). */
 async function maybeResume() {
   if (!isTauri()) return
   const raw = sessionStorage.getItem('lips:resume')
-  if (raw) {
+  const spot = loadSpot(chapterId.value)
+  if (!player.current && spot) {
+    await cacheAudioPaths()
+    const seg = segments.value.find((s) => s.id === spot.segmentId && s.status === 'done')
+    const track = player.queue.find((t) => t.segmentId === spot.segmentId)
+    if (seg && track) {
+      player.playAtPosition(track, (spot.positionMs ?? 0) / 1000)
+      sessionStorage.removeItem('lips:resume')
+      return
+    }
+  }
+  // Fall back to the DB resume state written by PlaybackPersistence.
+  if (raw && !player.current) {
     try {
       const saved = JSON.parse(raw) as { chapterId: string | null; segmentId: string | null; positionMs: number }
-      // Never interrupt audio that is already playing (maybe from another chapter).
-      if (!player.current && saved.chapterId === chapterId.value && saved.segmentId) {
+      if (saved.chapterId === chapterId.value && saved.segmentId) {
         await cacheAudioPaths()
         const seg = segments.value.find((s) => s.id === saved.segmentId && s.status === 'done')
-        let track = player.queue.find((t) => t.segmentId === saved.segmentId)
-        if (!track && seg) {
-          player.fromSegments(segments.value, audioFiles.value, 0)
-          track = player.queue.find((t) => t.segmentId === saved.segmentId)
-        }
+        const track = player.queue.find((t) => t.segmentId === saved.segmentId)
         if (seg && track) {
           player.playAtPosition(track, (saved.positionMs ?? 0) / 1000)
           sessionStorage.removeItem('lips:resume')
@@ -455,9 +499,63 @@ async function maybeResume() {
       /* ignore malformed state */
     }
   }
-  // Keep the resume point when another chapter's audio is playing, drop it otherwise.
   if (!player.current) sessionStorage.removeItem('lips:resume')
 }
+
+/** Scrolls to the remembered paragraph of this chapter on open. */
+function scrollToSpot() {
+  const spot = loadSpot(chapterId.value)
+  if (!spot) return
+  const el = cardEls.get(spot.segmentId)
+  if (!el) return
+  programmaticScroll = true
+  el.scrollIntoView({ behavior: 'auto', block: 'center' })
+  window.setTimeout(() => {
+    programmaticScroll = false
+  }, 300)
+}
+
+/** Saves where this chapter was last played (called continuously while playing). */
+function persistSpot() {
+  const track = player.current
+  if (!track) return
+  saveSpot(track.chapterId, {
+    segmentId: track.segmentId,
+    idx: track.idx,
+    positionMs: Math.round(player.currentTime * 1000),
+    updatedAt: Date.now(),
+  })
+}
+
+/** Last played paragraph of this chapter, for the "continue" marker. */
+const savedSpot = computed<ChapterSpot | null>(() => {
+  void player.current
+  void player.currentTime
+  return loadSpot(chapterId.value)
+})
+
+let spotTimer: number | null = null
+
+/** Id of the paragraph this chapter last stopped on (also used for the resume marker). */
+const lastPlayedSegmentId = computed<string | null>(() => {
+  const spot = savedSpot.value
+  if (!spot) return null
+  return spot.segmentId
+})
+
+/** Marks paragraphs in this chapter that have already been played. */
+const playedSegmentIds = computed<Set<string>>(() => {
+  const spot = savedSpot.value
+  const ids = new Set<string>()
+  if (!spot) return ids
+  for (const segment of segments.value) {
+    if (segment.idx < spot.idx) ids.add(segment.id)
+  }
+  return ids
+})
+
+const isLastPlayed = (segment: Segment) => lastPlayedSegmentId.value === segment.id
+const isPlayed = (segment: Segment) => playedSegmentIds.value.has(segment.id)
 
 const isGeneratingSegment = (segment: Segment) => generation.currentSegmentId === segment.id
 const isPlayingSegment = (segment: Segment) => player.current?.segmentId === segment.id && player.playing
@@ -510,14 +608,22 @@ onMounted(async () => {
     player.fromSegments(segments.value, audioFiles.value, 0)
   }
   await maybeResume()
+  await nextTick()
+  if (!player.current) scrollToSpot()
+  // Remember the spot of this chapter while it plays.
+  spotTimer = window.setInterval(persistSpot, 2000)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('beforeunload', persistSpot)
   listEl.value?.addEventListener('scroll', onUserScroll, { passive: true })
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('beforeunload', persistSpot)
   listEl.value?.removeEventListener('scroll', onUserScroll)
   if (scrollTimer) window.clearTimeout(scrollTimer)
+  if (spotTimer) window.clearInterval(spotTimer)
+  persistSpot()
 })
 watch(chapterId, async () => {
   audioFiles.value = {}
@@ -525,6 +631,8 @@ watch(chapterId, async () => {
   resetSelectionSync()
   await load()
   await cacheAudioPaths()
+  await nextTick()
+  if (!player.current) scrollToSpot()
 })
 watch(
   () => segments.value.map((s) => `${s.id}:${s.status}`).join(','),
@@ -706,7 +814,7 @@ watch(
       title="Scroll the page to follow the paragraph being read"
       @click="toggleFollow"
     >
-      <Crosshair :size="14" /> Follow {{ followEnabled ? 'on' : 'off' }}
+      <Crosshair :size="16" />
     </button>
 
     <div
@@ -750,7 +858,16 @@ watch(
         ]"
       >
         <div class="flex items-start gap-3">
-          <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-2 font-mono text-xs font-bold text-text-muted">
+          <span
+            class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-bold"
+            :class="
+              isLastPlayed(segment)
+                ? 'bg-marmalade text-accent-contrast'
+                : isPlayed(segment)
+                  ? 'bg-marmalade/20 text-marmalade-700 dark:text-marmalade-300'
+                  : 'bg-surface-2 text-text-muted'
+            "
+          >
             {{ segment.idx + 1 }}
           </span>
           <div class="min-w-0 flex-1">
@@ -790,6 +907,12 @@ watch(
                   :class="segment.status === 'generating' ? 'animate-spin' : ''"
                 />
                 {{ STATUS_STYLES[segment.status]?.label ?? segment.status }}
+              </span>
+              <span v-if="isLastPlayed(segment) && segment.status === 'done'" class="chip chip-accent">
+                Last played
+              </span>
+              <span v-else-if="isPlayed(segment) && segment.status === 'done'" class="chip chip-muted">
+                Played
               </span>
               <span v-if="segment.durationMs" class="chip chip-muted tabular-nums">
                 <Clock3 :size="11" /> {{ formatDuration(segment.durationMs) }}

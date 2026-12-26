@@ -43,7 +43,8 @@ function tapLogo() {
   <div class="flex h-full min-h-0 bg-bg text-text">
     <!-- Desktop sidebar -->
     <aside
-      class="hidden md:flex md:w-60 md:flex-col md:shrink-0 border-r border-border bg-surface px-3 py-5"
+      class="hidden md:flex md:w-60 md:flex-col md:shrink-0 border-r border-border bg-surface px-3 pb-5"
+      style="padding-top: calc(env(safe-area-inset-top, 0px) + 1.25rem)"
     >
       <button class="mb-8 flex items-center gap-3 rounded-2xl px-3 py-2 text-left press" @click="tapLogo(); router.push('/')">
         <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-marmalade text-accent-contrast">
@@ -74,7 +75,7 @@ function tapLogo() {
 
       <div v-if="hintOpen" class="mt-6 rounded-2xl border border-border bg-surface-2 p-3 text-xs text-text-muted">
         <div class="mb-1 font-semibold text-text">Shortcuts</div>
-        <div class="flex justify-between py-0.5"><span>Import chapter</span><kbd>Ctrl I</kbd></div>
+        <div class="flex justify-between py-0.5"><span>Add novel</span><kbd>Library</kbd></div>
         <div class="flex justify-between py-0.5"><span>Play / pause</span><kbd>Space</kbd></div>
         <div class="flex justify-between py-0.5"><span>Next segment</span><kbd>→</kbd></div>
       </div>
@@ -85,17 +86,18 @@ function tapLogo() {
     </aside>
 
     <!-- Content -->
-    <main class="flex-1 min-w-0 min-h-0 overflow-y-auto pb-40 md:pb-20">
+    <main class="safe-top flex-1 min-w-0 min-h-0 overflow-y-auto pb-40 md:pb-20">
       <RouterView />
     </main>
 
     <!-- Bottom bar: mini player (above) + mobile nav, on every screen size -->
-    <div class="fixed inset-x-0 bottom-0 z-30 md:left-60" style="padding-bottom: env(safe-area-inset-bottom)">
+    <div class="fixed inset-x-0 bottom-0 z-30 md:left-60">
       <PlaybackPersistence v-if="!isSetup" />
       <MiniPlayer v-if="!isSetup" />
       <nav
         v-if="!isSetup"
-        class="flex items-stretch justify-around border-t border-border bg-surface/95 backdrop-blur md:hidden"
+        class="flex items-stretch justify-around border-t border-border bg-surface md:hidden"
+        style="padding-bottom: env(safe-area-inset-bottom, 0px)"
       >
         <RouterLink
           v-for="item in navItems"

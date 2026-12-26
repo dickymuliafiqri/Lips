@@ -209,7 +209,7 @@ function percent(engineId: string) {
       <p class="mt-2 max-w-md text-sm text-text-muted">
         {{
           engines.hasEngine
-            ? 'Voices are installed. Import your first chapter and press Generate.'
+            ? 'Voices are installed. Add a novel, create a volume, add a chapter, then press Generate.'
             : 'You can look around now. Generate stays disabled until you install a voice in Engines.'
         }}
       </p>

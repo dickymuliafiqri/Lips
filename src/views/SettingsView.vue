@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
-import { Moon, Sun, Monitor, Gauge, Timer, PlayCircle, FileDown, RotateCcw, Sparkles } from 'lucide-vue-next'
+import { Moon, Sun, Monitor, Gauge, Timer, PlayCircle, FileDown, RotateCcw } from 'lucide-vue-next'
 import { useTheme } from '@/composables/useTheme'
 import { loadReadingSettings, useReadingSettings } from '@/composables/useSettings'
 
@@ -121,30 +121,6 @@ const FORMAT_OPTIONS = [
           <span
             class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow transition-all"
             :class="reading.settings.value.autoplayNextChapter ? 'left-[22px]' : 'left-0.5'"
-          />
-        </button>
-      </div>
-    </section>
-
-    <section class="card mt-4 p-5">
-      <div class="flex items-center justify-between gap-4">
-        <div class="flex items-center gap-2">
-          <Sparkles :size="16" :stroke-width="1.8" class="text-text-muted" />
-          <div>
-            <h2 class="font-semibold">Word alignment after generate</h2>
-            <p class="mt-0.5 text-xs text-text-muted">Only meaningful when an aligner model is installed.</p>
-          </div>
-        </div>
-        <button
-          role="switch"
-          :aria-checked="reading.settings.value.alignAfterGenerate"
-          class="press relative h-6 w-11 shrink-0 rounded-full transition-colors"
-          :class="reading.settings.value.alignAfterGenerate ? 'bg-marmalade' : 'bg-surface-2'"
-          @click="reading.set('alignAfterGenerate', !reading.settings.value.alignAfterGenerate)"
-        >
-          <span
-            class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow transition-all"
-            :class="reading.settings.value.alignAfterGenerate ? 'left-[22px]' : 'left-0.5'"
           />
         </button>
       </div>
