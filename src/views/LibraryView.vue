@@ -132,7 +132,7 @@ async function submitImport() {
         v-model="store.search"
         type="search"
         placeholder="Search by title or author"
-        class="field !rounded-2xl py-3 pl-11 pr-4"
+        class="field !rounded-2xl !py-3 !pl-11 !pr-4"
       />
     </div>
 
