@@ -31,3 +31,6 @@ sha2 = "0.10"
 base64 = "0.22"
 espeak-ng = "0.4.0"
 mp3lame-encoder = "0.3.0"
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-sharekit = "0.3"

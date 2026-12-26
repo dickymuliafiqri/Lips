@@ -270,6 +270,27 @@ interface ExportResult {
   segments: number
 }
 
+/** Touch devices (Android/iOS) get a share sheet for exported files. */
+const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad/i.test(navigator.userAgent)
+
+/**
+ * Hands exported files to the platform share sheet (Android) so they can be
+ * saved or sent where the user wants. Silently skipped when sharing is not
+ * available.
+ */
+async function shareExports(results: ExportResult[]) {
+  const files = results.map((r) => r.path)
+  if (files.length === 0) return
+  try {
+    const { shareFiles, canShareFiles } = await import('@/lib/share')
+    if (await canShareFiles(files)) {
+      await shareFiles(files, 'Lips audiobook export')
+    }
+  } catch {
+    /* share is best effort; the files are already saved */
+  }
+}
+
 async function dataDir(): Promise<string> {
   return call<string>('app_data_dir')
 }
@@ -287,6 +308,10 @@ async function exportChapter(format: 'mp3' | 'wav') {
       format,
     })
     exportResult.value = `Exported ${result.segments} paragraphs → ${result.path}`
+    // Android: hand the exported file to the system share sheet / file picker.
+    if (isMobile) {
+      await shareExports([result])
+    }
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -306,8 +331,11 @@ async function exportBook(format: 'mp3' | 'wav') {
       bookId: bookId.value,
       format,
     })
-    const folder = (results[0]?.path ?? '').replace(/[\\/][^\\/]+$/, '')
-    exportResult.value = `Exported ${results.length} chapter(s) → ${folder}`
+    exportResult.value = `Exported ${results.length} chapter(s) → ${results[0]?.path.replace(/[\\/][^\\/]+$/, '') ?? ''}`
+    // Android: hand the exported files to the system share sheet / file picker.
+    if (isMobile && results.length > 0) {
+      await shareExports(results)
+    }
   } catch (e) {
     error.value = String(e)
   } finally {

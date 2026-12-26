@@ -1,8 +1,22 @@
 <script setup lang="ts">
-import { Moon, Sun, Monitor } from 'lucide-vue-next'
+import { onMounted } from 'vue'
+import { Moon, Sun, Monitor, Gauge, Timer, PlayCircle, FileDown, RotateCcw, Sparkles } from 'lucide-vue-next'
 import { useTheme } from '@/composables/useTheme'
+import { loadReadingSettings, useReadingSettings } from '@/composables/useSettings'
 
 const theme = useTheme()
+const reading = useReadingSettings()
+
+onMounted(() => {
+  void loadReadingSettings()
+})
+
+const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2]
+const GAP_OPTIONS = [0, 300, 500, 700, 1000]
+const FORMAT_OPTIONS = [
+  { value: 'mp3', label: 'MP3' },
+  { value: 'wav', label: 'WAV' },
+] as const
 </script>
 
 <template>
@@ -33,16 +47,120 @@ const theme = useTheme()
     </section>
 
     <section class="card mt-4 p-5">
-      <h2 class="font-semibold">Reading defaults</h2>
-      <p class="mt-0.5 text-xs text-text-muted">Speed, paragraph gap, autoplay and default export format.</p>
-      <p class="mt-3 text-sm text-text-muted">More controls arrive with the player and export work.</p>
+      <div class="flex items-center gap-2">
+        <Gauge :size="16" :stroke-width="1.8" class="text-text-muted" />
+        <h2 class="font-semibold">Default playback speed</h2>
+      </div>
+      <p class="mt-0.5 text-xs text-text-muted">Used when a player session starts.</p>
+      <div class="mt-3 flex flex-wrap gap-1.5">
+        <button
+          v-for="speed in SPEED_OPTIONS"
+          :key="speed"
+          class="press rounded-full px-3 py-1.5 text-xs font-semibold"
+          :class="reading.settings.value.defaultSpeed === speed ? 'bg-marmalade text-accent-contrast' : 'bg-surface-2 text-text-muted hover:text-text'"
+          @click="reading.set('defaultSpeed', speed)"
+        >
+          {{ speed }}×
+        </button>
+      </div>
     </section>
 
     <section class="card mt-4 p-5">
-      <h2 class="font-semibold">Storage</h2>
-      <p class="mt-0.5 text-xs text-text-muted">
-        Database and audio live in the app data folder: <code class="rounded bg-surface-2 px-1.5 py-0.5 text-[11px]">com.lips.audiobook</code>.
-      </p>
+      <div class="flex items-center gap-2">
+        <Timer :size="16" :stroke-width="1.8" class="text-text-muted" />
+        <h2 class="font-semibold">Pause between paragraphs</h2>
+      </div>
+      <p class="mt-0.5 text-xs text-text-muted">Silence inserted between paragraphs when exporting.</p>
+      <div class="mt-3 flex flex-wrap gap-1.5">
+        <button
+          v-for="gap in GAP_OPTIONS"
+          :key="gap"
+          class="press rounded-full px-3 py-1.5 text-xs font-semibold"
+          :class="reading.settings.value.exportGapMs === gap ? 'bg-marmalade text-accent-contrast' : 'bg-surface-2 text-text-muted hover:text-text'"
+          @click="reading.set('exportGapMs', gap)"
+        >
+          {{ gap === 0 ? 'None' : `${gap} ms` }}
+        </button>
+      </div>
+    </section>
+
+    <section class="card mt-4 p-5">
+      <div class="flex items-center gap-2">
+        <FileDown :size="16" :stroke-width="1.8" class="text-text-muted" />
+        <h2 class="font-semibold">Default export format</h2>
+      </div>
+      <div class="mt-3 flex gap-1.5">
+        <button
+          v-for="format in FORMAT_OPTIONS"
+          :key="format.value"
+          class="press rounded-full px-3 py-1.5 text-xs font-semibold"
+          :class="reading.settings.value.defaultExportFormat === format.value ? 'bg-marmalade text-accent-contrast' : 'bg-surface-2 text-text-muted hover:text-text'"
+          @click="reading.set('defaultExportFormat', format.value)"
+        >
+          {{ format.label }}
+        </button>
+      </div>
+    </section>
+
+    <section class="card mt-4 p-5">
+      <div class="flex items-center justify-between gap-4">
+        <div class="flex items-center gap-2">
+          <PlayCircle :size="16" :stroke-width="1.8" class="text-text-muted" />
+          <div>
+            <h2 class="font-semibold">Autoplay next chapter</h2>
+            <p class="mt-0.5 text-xs text-text-muted">Keep reading when the current chapter finishes.</p>
+          </div>
+        </div>
+        <button
+          role="switch"
+          :aria-checked="reading.settings.value.autoplayNextChapter"
+          class="press relative h-6 w-11 shrink-0 rounded-full transition-colors"
+          :class="reading.settings.value.autoplayNextChapter ? 'bg-marmalade' : 'bg-surface-2'"
+          @click="reading.set('autoplayNextChapter', !reading.settings.value.autoplayNextChapter)"
+        >
+          <span
+            class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow transition-all"
+            :class="reading.settings.value.autoplayNextChapter ? 'left-[22px]' : 'left-0.5'"
+          />
+        </button>
+      </div>
+    </section>
+
+    <section class="card mt-4 p-5">
+      <div class="flex items-center justify-between gap-4">
+        <div class="flex items-center gap-2">
+          <Sparkles :size="16" :stroke-width="1.8" class="text-text-muted" />
+          <div>
+            <h2 class="font-semibold">Word alignment after generate</h2>
+            <p class="mt-0.5 text-xs text-text-muted">Only meaningful when an aligner model is installed.</p>
+          </div>
+        </div>
+        <button
+          role="switch"
+          :aria-checked="reading.settings.value.alignAfterGenerate"
+          class="press relative h-6 w-11 shrink-0 rounded-full transition-colors"
+          :class="reading.settings.value.alignAfterGenerate ? 'bg-marmalade' : 'bg-surface-2'"
+          @click="reading.set('alignAfterGenerate', !reading.settings.value.alignAfterGenerate)"
+        >
+          <span
+            class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow transition-all"
+            :class="reading.settings.value.alignAfterGenerate ? 'left-[22px]' : 'left-0.5'"
+          />
+        </button>
+      </div>
+    </section>
+
+    <section class="card mt-4 flex flex-wrap items-center justify-between gap-3 p-5">
+      <div>
+        <h2 class="font-semibold">Storage</h2>
+        <p class="mt-0.5 text-xs text-text-muted">
+          Database and audio live in the app data folder:
+          <code class="rounded bg-surface-2 px-1.5 py-0.5 text-[11px]">com.lips.audiobook</code>.
+        </p>
+      </div>
+      <button class="btn-ghost press !py-2 !text-xs" @click="reading.reset()">
+        <RotateCcw :size="13" /> Reset defaults
+      </button>
     </section>
   </div>
 </template>

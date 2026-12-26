@@ -646,6 +646,23 @@ pub async fn get_setting(db: State<'_, Db>, key: String) -> CmdResult<Option<Str
         .ok())
 }
 
+/// Reads several settings at once: returns (key, value) pairs for keys that exist.
+#[tauri::command]
+pub async fn get_settings(db: State<'_, Db>, keys: Vec<String>) -> CmdResult<Vec<(String, String)>> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for key in keys {
+        if let Ok(value) = conn.query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [&key],
+            |r| r.get::<_, String>(0),
+        ) {
+            out.push((key, value));
+        }
+    }
+    Ok(out)
+}
+
 #[tauri::command]
 pub async fn set_setting(db: State<'_, Db>, key: String, value: String) -> CmdResult<()> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;

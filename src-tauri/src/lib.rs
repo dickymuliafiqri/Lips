@@ -47,13 +47,18 @@ fn sql_migrations() -> Vec<Migration> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_sql::Builder::default()
                 .add_migrations(DB_URL, sql_migrations())
                 .build(),
-        )
+        );
+    // Native share sheet: Android/iOS only (the desktop build of the
+    // plugin conflicts with Tauri's own windows crate).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let builder = builder.plugin(tauri_plugin_sharekit::init());
+    builder
         .setup(|app| {
             let conn = commands::open_database(app)?;
             let data_dir = app
@@ -98,6 +103,7 @@ pub fn run() {
             engine_commands::read_segment_audio,
             engine_commands::segment_audio_path,
             engine_commands::get_setting,
+            engine_commands::get_settings,
             engine_commands::set_setting,
             engine_commands::generate_chapter,
             engine_commands::stop_generation,
