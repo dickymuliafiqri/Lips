@@ -234,6 +234,40 @@ body {
   background: var(--surface);
 }
 
+/* Paragraph cards: smoothly stretch open / shrink back when active */
+.card-stretch {
+  transition:
+    border-color 200ms ease,
+    background-color 200ms ease,
+    box-shadow 260ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.card-stretch.is-expanded {
+  box-shadow: 0 10px 30px -18px rgb(0 0 0 / 0.35);
+}
+
+/* Animates the paragraph between 2 lines and its full height */
+.text-collapse > p {
+  overflow: hidden;
+  min-height: 0;
+  transition:
+    max-height 300ms cubic-bezier(0.2, 0, 0, 1),
+    -webkit-mask-image 200ms ease;
+}
+
+/* Closed state shows the first ~2 lines then fades the rest */
+.text-collapse-closed > p {
+  max-height: calc(2 * 1.625em);
+  -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
+  mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+
+/* Open: a generous cap (paragraphs are split at 600 chars) so it can breathe fully */
+.text-collapse-open > p {
+  max-height: 40rem;
+  mask-image: none;
+}
+
 .sheet-backdrop {
   position: fixed;
   inset: 0;

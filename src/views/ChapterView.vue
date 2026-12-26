@@ -417,7 +417,8 @@ watch(
         Apply to chapter &amp; regenerate
       </button>
 
-      <p class="w-full text-[11px] text-text-muted sm:w-auto sm:flex-1">
+      <!-- Description always sits on its own row below the controls -->
+      <p class="w-full border-t border-border pt-2.5 text-[11px] text-text-muted">
         Reading with <span class="font-medium text-text">{{ currentEngineName }}</span>
         · effort <span class="font-medium text-text">{{ selectedEffort }}</span>.
         <template v-if="hasStaleAudio">
@@ -455,14 +456,15 @@ watch(
       <li
         v-for="segment in segments"
         :key="segment.id"
-        class="card p-3.5 transition-colors"
-        :class="
+        class="card card-stretch p-3.5"
+        :class="[
+          isExpanded(segment) ? 'is-expanded' : '',
           isPlayingSegment(segment)
             ? '!border-marmalade bg-marmalade/5'
             : isGeneratingSegment(segment)
               ? '!border-marmalade/60'
-              : ''
-        "
+              : '',
+        ]"
       >
         <div class="flex items-start gap-3">
           <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-2 font-mono text-xs font-bold text-text-muted">
@@ -476,12 +478,11 @@ watch(
               title="Tap to expand or collapse"
               @click="toggleExpanded(segment)"
             >
-              <p
-                class="text-sm leading-relaxed"
-                :class="isExpanded(segment) ? 'break-words' : 'line-clamp-2'"
-              >
-                {{ segment.text }}
-              </p>
+              <div class="text-collapse" :class="isExpanded(segment) ? 'text-collapse-open' : 'text-collapse-closed'">
+                <p class="text-sm leading-relaxed break-words">
+                  {{ segment.text }}
+                </p>
+              </div>
               <span
                 v-if="!isExpanded(segment) && segment.text.length > 110"
                 class="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-marmalade-700 dark:text-marmalade-300"
