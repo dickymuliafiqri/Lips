@@ -11,7 +11,7 @@ const router = useRouter()
 const navItems = [
   { name: 'library', label: 'Library', to: '/', icon: BookOpen },
   { name: 'player', label: 'Player', to: '/player', icon: Disc3 },
-  { name: 'models', label: 'Models', to: '/models', icon: FolderDown },
+  { name: 'engines', label: 'Engines', to: '/engines', icon: FolderDown },
   { name: 'settings', label: 'Settings', to: '/settings', icon: Settings },
 ]
 

@@ -34,10 +34,14 @@ const routes: RouteRecordRaw[] = [
     meta: { title: 'Setup' },
   },
   {
+    path: '/engines',
+    name: 'engines',
+    component: () => import('@/views/EnginesView.vue'),
+    meta: { title: 'Engines', nav: true },
+  },
+  {
     path: '/models',
-    name: 'models',
-    component: () => import('@/views/ModelsView.vue'),
-    meta: { title: 'Models', nav: true },
+    redirect: '/engines',
   },
   {
     path: '/settings',

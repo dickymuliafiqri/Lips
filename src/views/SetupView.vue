@@ -135,7 +135,7 @@ function percent(engineId: string) {
       <h1 class="font-display text-3xl font-semibold tracking-tight">Pick your voices</h1>
       <p class="mt-1 text-sm text-text-muted">
         Models come from Hugging Face and are stored on this device. Add or remove them later in
-        Models.
+        Engines.
       </p>
 
       <ul class="mt-6 flex flex-col gap-3">
@@ -207,7 +207,7 @@ function percent(engineId: string) {
         {{
           engines.hasEngine
             ? 'Voices are installed. Import your first chapter and press Generate.'
-            : 'You can look around now. Generate stays disabled until you install a voice in Models.'
+            : 'You can look around now. Generate stays disabled until you install a voice in Engines.'
         }}
       </p>
       <button class="btn-primary press mt-8" @click="finish">

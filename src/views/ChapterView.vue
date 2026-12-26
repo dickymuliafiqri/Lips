@@ -251,7 +251,7 @@ watch(
             v-if="!engines.hasEngine"
             class="pointer-events-none absolute right-0 top-full z-10 mt-2 whitespace-nowrap rounded-lg bg-text px-2.5 py-1.5 text-xs font-medium text-bg opacity-0 shadow-lg transition-opacity group-hover:opacity-100"
           >
-            Install a voice in Models first
+            Install a voice in Engines first
           </span>
         </div>
       </div>
