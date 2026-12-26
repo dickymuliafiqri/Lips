@@ -32,7 +32,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -119,16 +119,13 @@ jobs:
           PY
           grep -n "signingConfig" app/build.gradle.kts
 
-      - name: Build APK (signed release, split per ABI)
+      - name: Build APK (signed release, arm64 only)
         env:
           # C dependencies (sqlite, lame, zstd, ...) must be position independent
-          # for the x86_64 Android link; armv7 is skipped because ort-sys has
-          # no prebuilt ONNX Runtime for armv7-linux-androideabi.
+          # when linked into the Android shared library.
           CFLAGS_aarch64_linux_android: -fPIC
           CXXFLAGS_aarch64_linux_android: -fPIC
-          CFLAGS_x86_64_linux_android: -fPIC
-          CXXFLAGS_x86_64_linux_android: -fPIC
-        run: pnpm tauri android build --apk --split-per-abi --target aarch64 x86_64 --ci
+        run: pnpm tauri android build --apk --split-per-abi --target aarch64 --ci
 
       - name: Verify signatures
         shell: bash
@@ -162,5 +159,5 @@ jobs:
           TAG="apk-${GITHUB_SHA::7}"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Lips APK ${GITHUB_SHA::7}" --notes "Automatic APK build from ${GITHUB_SHA}
 
-          Split per ABI: arm64-v8a, armeabi-v7a, x86_64. Install the one matching your device (most phones: arm64-v8a)."
+          Split per ABI build (arm64-v8a only for now). Install the APK matching your device."
           gh release upload "$TAG" artifacts/*.apk --clobber
