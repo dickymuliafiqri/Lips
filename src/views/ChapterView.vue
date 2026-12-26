@@ -7,11 +7,11 @@ import {
   Square,
   AlertCircle,
   CheckCircle2,
-  Clock3,
   Loader2,
   SkipForward,
   RotateCcw,
   AudioLines,
+  Clock3,
 } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { useEnginesStore } from '@/stores/engines'
@@ -38,12 +38,12 @@ const error = ref<string | null>(null)
 const audioFiles = ref<Record<string, string>>({})
 
 const STATUS_STYLES: Record<SegmentStatus, { chip: string; label: string }> = {
-  pending: { chip: 'bg-surface-2 text-text-muted', label: 'Pending' },
-  queued: { chip: 'bg-blue-500/15 text-blue-600 dark:text-blue-400', label: 'Queued' },
-  generating: { chip: 'bg-marmalade/20 text-marmalade-700 dark:text-marmalade-300', label: 'Generating' },
-  done: { chip: 'bg-success/15 text-success', label: 'Done' },
-  error: { chip: 'bg-danger/15 text-danger', label: 'Error' },
-  skipped: { chip: 'bg-surface-2 text-text-muted', label: 'Skipped' },
+  pending: { chip: 'chip-muted', label: 'Waiting' },
+  queued: { chip: 'chip-muted', label: 'Queued' },
+  generating: { chip: 'chip-accent', label: 'Speaking' },
+  done: { chip: 'chip-success', label: 'Ready' },
+  error: { chip: 'chip-danger', label: 'Failed' },
+  skipped: { chip: 'chip-muted', label: 'Skipped' },
 }
 
 const statusIcon = (status: SegmentStatus) => {
@@ -64,6 +64,7 @@ const statusIcon = (status: SegmentStatus) => {
 }
 
 const doneCount = computed(() => segments.value.filter((s) => s.status === 'done').length)
+const errorCount = computed(() => segments.value.filter((s) => s.status === 'error').length)
 const totalDuration = computed(() =>
   segments.value.reduce((sum, s) => sum + (s.durationMs ?? 0), 0),
 )
@@ -71,6 +72,10 @@ const canGenerate = computed(() => engines.hasEngine && !generation.running && s
 const progressLabel = computed(() =>
   generation.total > 0 ? `${generation.done}/${generation.total}` : `${doneCount.value}/${segments.value.length}`,
 )
+const percentDone = computed(() =>
+  segments.value.length ? Math.round((doneCount.value / segments.value.length) * 100) : 0,
+)
+const currentEngineName = computed(() => engines.defaultEngine?.name ?? null)
 
 async function load() {
   if (!isTauri()) {
@@ -91,16 +96,12 @@ async function load() {
 }
 
 function syncFromGeneration() {
-  // generation.segments holds the same objects passed to start(), so this is
-  // only a safety re-sync after a retry.
   segments.value = generation.segments
 }
 
 async function startGeneration() {
   if (!canGenerate.value) return
   error.value = null
-  // Pass the same reactive segment objects the view renders so the live
-  // `segment-done` updates show up as they happen.
   await generation.start(chapterId.value, segments.value)
   await cacheAudioPaths()
 }
@@ -135,6 +136,8 @@ function playSegment(segment: Segment) {
   if (index >= 0) player.playAt(index)
 }
 
+const isGeneratingSegment = (segment: Segment) => generation.currentSegmentId === segment.id
+
 onMounted(async () => {
   await Promise.all([load(), engines.loadAll()])
   await cacheAudioPaths()
@@ -155,7 +158,7 @@ watch(
 <template>
   <div class="mx-auto w-full max-w-4xl px-4 py-6 md:px-8 md:py-10">
     <button
-      class="mb-5 flex items-center gap-2 text-sm font-medium text-text-muted hover:text-text"
+      class="press mb-5 flex items-center gap-2 text-sm font-medium text-text-muted hover:text-text"
       @click="chapter ? router.push(`/book/${chapter.bookId}`) : router.push('/')"
     >
       <ArrowLeft :size="16" /> Back
@@ -163,37 +166,31 @@ watch(
 
     <header class="flex flex-wrap items-start justify-between gap-4">
       <div class="min-w-0">
-        <h1 class="truncate text-2xl font-bold tracking-tight md:text-3xl">
+        <div class="eyebrow">Chapter</div>
+        <h1 class="font-display mt-1 truncate text-3xl font-semibold md:text-4xl">
           {{ chapter?.title || 'Chapter' }}
         </h1>
-        <p class="mt-1 text-sm text-text-muted">
-          {{ formatCount(segments.length, 'segment') }} ·
-          {{ doneCount }} done · {{ formatDuration(totalDuration) }} audio
-        </p>
+        <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+          <span class="chip chip-muted">{{ formatCount(segments.length, 'segment') }}</span>
+          <span class="chip chip-success">{{ doneCount }} ready</span>
+          <span v-if="errorCount" class="chip chip-danger">{{ errorCount }} failed</span>
+          <span v-if="totalDuration" class="chip chip-muted">{{ formatDuration(totalDuration) }} of audio</span>
+        </div>
       </div>
 
       <div class="flex items-center gap-2">
-        <button
-          v-if="generation.running"
-          class="flex items-center gap-2 rounded-full bg-danger/15 px-4 py-2.5 text-sm font-semibold text-danger"
-          @click="stopGeneration"
-        >
-          <Square :size="15" /> Stop
+        <button v-if="generation.running" class="press flex items-center gap-2 rounded-full bg-danger/15 px-4 py-2.5 text-sm font-semibold text-danger" @click="stopGeneration">
+          <Square :size="14" /> Stop
         </button>
         <div class="group relative">
           <button
-            class="flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold transition-transform active:scale-95"
-            :class="
-              canGenerate
-                ? 'bg-marmalade text-[#241500]'
-                : 'cursor-not-allowed bg-marmalade/40 text-[#241500]/70'
-            "
+            class="btn-primary press"
             :disabled="!canGenerate"
             @click="startGeneration"
           >
             <Loader2 v-if="generation.running" :size="17" class="animate-spin" />
             <Play v-else :size="17" />
-            {{ generation.running ? 'Generating…' : 'Generate' }}
+            {{ generation.running ? 'Generating…' : doneCount > 0 ? 'Generate rest' : 'Generate' }}
           </button>
           <span
             v-if="!engines.hasEngine"
@@ -207,14 +204,12 @@ watch(
 
     <div class="mt-4 flex items-center gap-3 text-xs text-text-muted">
       <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2">
-        <div
-          class="h-full rounded-full bg-marmalade transition-all"
-          :style="{
-            width: segments.length ? `${(doneCount / segments.length) * 100}%` : '0%',
-          }"
-        />
+        <div class="h-full rounded-full bg-marmalade transition-all" :style="{ width: `${percentDone}%` }" />
       </div>
-      <span>{{ progressLabel }} · {{ segments.length ? Math.round((doneCount / segments.length) * 100) : 0 }}%</span>
+      <span class="tabular-nums">{{ progressLabel }} · {{ percentDone }}%</span>
+    </div>
+    <div v-if="currentEngineName" class="mt-1.5 text-[11px] text-text-muted">
+      Reading with <span class="font-medium text-text">{{ currentEngineName }}</span>
     </div>
 
     <div
@@ -224,7 +219,7 @@ watch(
       {{ generation.lastError }}
     </div>
 
-    <div v-if="loading" class="mt-8 text-sm text-text-muted">Loading…</div>
+    <div v-if="loading" class="mt-8 text-sm text-text-muted">Splitting paragraphs…</div>
     <div v-else-if="error" class="mt-6 rounded-2xl border border-danger/40 bg-danger/10 p-4 text-sm text-danger">
       {{ error }}
     </div>
@@ -232,34 +227,29 @@ watch(
       v-else-if="segments.length === 0"
       class="mt-10 rounded-3xl border border-dashed border-border bg-surface/60 px-6 py-16 text-center text-sm text-text-muted"
     >
-      No segments in this chapter yet.
+      This chapter has no paragraphs yet.
     </div>
 
     <ol v-else class="mt-6 flex flex-col gap-2.5">
       <li
         v-for="segment in segments"
         :key="segment.id"
-        class="flex items-start gap-3 rounded-2xl border bg-surface p-3.5 transition-colors"
+        class="card flex items-start gap-3 p-3.5 transition-colors"
         :class="
           player.current?.segmentId === segment.id
-            ? 'border-marmalade'
-            : generation.currentSegmentId === segment.id
-              ? 'border-marmalade/60'
-              : 'border-border'
+            ? '!border-marmalade bg-marmalade/5'
+            : isGeneratingSegment(segment)
+              ? '!border-marmalade/60'
+              : ''
         "
       >
-        <span
-          class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-xs font-bold text-text-muted"
-        >
+        <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-2 font-mono text-xs font-bold text-text-muted">
           {{ segment.idx + 1 }}
         </span>
         <div class="min-w-0 flex-1">
           <p class="text-sm leading-relaxed">{{ truncate(segment.text, 220) }}</p>
-          <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-muted">
-            <span
-              class="flex items-center gap-1 rounded-full px-2 py-0.5 font-medium"
-              :class="STATUS_STYLES[segment.status]?.chip ?? STATUS_STYLES.pending.chip"
-            >
+          <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+            <span class="chip" :class="STATUS_STYLES[segment.status]?.chip ?? STATUS_STYLES.pending.chip">
               <component
                 :is="statusIcon(segment.status)"
                 :size="12"
@@ -267,12 +257,10 @@ watch(
               />
               {{ STATUS_STYLES[segment.status]?.label ?? segment.status }}
             </span>
-            <span v-if="segment.durationMs" class="flex items-center gap-1">
-              <Clock3 :size="12" /> {{ formatDuration(segment.durationMs) }}
+            <span v-if="segment.durationMs" class="chip chip-muted tabular-nums">
+              <Clock3 :size="11" /> {{ formatDuration(segment.durationMs) }}
             </span>
-            <span v-if="segment.speed !== 1" class="rounded-full bg-surface-2 px-2 py-0.5">
-              {{ segment.speed }}×
-            </span>
+            <span v-if="segment.speed !== 1" class="chip chip-muted">{{ segment.speed }}×</span>
             <span v-if="segment.errorMsg" class="truncate text-danger">{{ segment.errorMsg }}</span>
           </div>
         </div>
@@ -280,25 +268,27 @@ watch(
         <div class="flex shrink-0 items-center gap-1">
           <button
             v-if="segment.status === 'done'"
-            class="flex h-8 w-8 items-center justify-center rounded-full bg-marmalade/15 text-marmalade-700 hover:bg-marmalade/25 dark:text-marmalade-300"
+            class="press flex h-8 w-8 items-center justify-center rounded-full bg-marmalade/15 text-marmalade-700 hover:bg-marmalade/25 dark:text-marmalade-300"
+            title="Play paragraph"
             @click="playSegment(segment)"
           >
-            <Play :size="14" />
+            <Play :size="13" />
           </button>
           <button
             v-if="segment.status === 'error'"
-            class="flex h-8 w-8 items-center justify-center rounded-full bg-danger/10 text-danger hover:bg-danger/20"
+            class="press flex h-8 w-8 items-center justify-center rounded-full bg-danger/10 text-danger hover:bg-danger/20"
             :disabled="generation.running"
+            title="Retry paragraph"
             @click="retrySegment(segment.id)"
           >
-            <RotateCcw :size="14" />
+            <RotateCcw :size="13" />
           </button>
         </div>
       </li>
     </ol>
 
     <div v-if="segments.length > 0" class="mt-6 flex items-center gap-2 text-xs text-text-muted">
-      <AudioLines :size="14" /> Audio is stored per segment as WAV in the app data folder.
+      <AudioLines :size="14" /> Each paragraph is saved as its own WAV in the app data folder, so you can stop any time and pick up where you left off.
     </div>
   </div>
 </template>

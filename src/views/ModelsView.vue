@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount } from 'vue'
+import { onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { CheckCircle2, Download, Cpu, Play, Trash2, X, Star, Loader2, Volume2 } from 'lucide-vue-next'
+import { CheckCircle2, Download, Cpu, Play, Trash2, X, Star, Loader2, Volume2, Languages } from 'lucide-vue-next'
 import { useEnginesStore } from '@/stores/engines'
 import { formatBytes } from '@/lib/format'
 import { isTauri } from '@/lib/tauri'
@@ -12,10 +12,6 @@ const engines = useEnginesStore()
 onMounted(async () => {
   await engines.loadAll()
   await engines.attachListeners()
-})
-
-onBeforeUnmount(() => {
-  // listeners stay attached for the app lifetime; nothing to clean up here
 })
 
 function percent(engineId: string) {
@@ -53,15 +49,10 @@ async function handleSetDefault(engineId: string) {
   <div class="mx-auto w-full max-w-4xl px-4 py-6 md:px-8 md:py-10">
     <header class="flex flex-wrap items-end justify-between gap-3">
       <div>
-        <h1 class="text-2xl font-bold tracking-tight md:text-3xl">Models</h1>
-        <p class="mt-1 text-sm text-text-muted">TTS engines and voices installed on this device.</p>
+        <div class="eyebrow">Voices on this device</div>
+        <h1 class="font-display mt-1 text-3xl font-semibold md:text-4xl">Models</h1>
       </div>
-      <button
-        class="flex items-center gap-2 rounded-full bg-surface-2 px-4 py-2 text-sm font-medium text-text hover:bg-marmalade/15"
-        @click="router.push('/setup')"
-      >
-        Setup wizard
-      </button>
+      <button class="btn-ghost press" @click="router.push('/setup')">Setup wizard</button>
     </header>
 
     <div v-if="engines.error" class="mt-6 rounded-2xl border border-danger/40 bg-danger/10 p-4 text-sm text-danger">
@@ -69,63 +60,46 @@ async function handleSetDefault(engineId: string) {
     </div>
 
     <div v-if="engines.loading && engines.catalog.length === 0" class="mt-8 text-sm text-text-muted">
-      Loading engines…
+      Checking installed voices…
     </div>
 
-    <div
-      v-else-if="!isTauri()"
-      class="mt-8 rounded-2xl border border-dashed border-border p-6 text-sm text-text-muted"
-    >
+    <div v-else-if="!isTauri()" class="mt-8 rounded-2xl border border-dashed border-border p-6 text-sm text-text-muted">
       Running outside Tauri (browser preview). Launch with
       <code class="rounded bg-surface-2 px-1.5 py-0.5">pnpm tauri dev</code> to download engines.
     </div>
 
     <ul v-else class="mt-6 flex flex-col gap-4">
-      <li
-        v-for="engine in engines.catalogWithState()"
-        :key="engine.id"
-        class="rounded-3xl border border-border bg-surface p-5"
-      >
+      <li v-for="engine in engines.catalogWithState()" :key="engine.id" class="card p-5">
         <div class="flex flex-wrap items-start gap-4">
           <div
             class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl"
             :class="engine.installed ? 'bg-success/15 text-success' : 'bg-marmalade/15 text-marmalade-600'"
           >
-            <CheckCircle2 v-if="engine.installed" :size="24" />
-            <Download v-else :size="24" />
+            <CheckCircle2 v-if="engine.installed" :size="24" :stroke-width="1.8" />
+            <Download v-else :size="24" :stroke-width="1.8" />
           </div>
 
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
-              <h2 class="font-semibold">{{ engine.name }}</h2>
+              <h2 class="font-display text-xl font-semibold">{{ engine.name }}</h2>
               <span
                 v-if="engine.installed && engines.installed.find((e) => e.id === engine.id)?.isDefault"
-                class="flex items-center gap-1 rounded-full bg-marmalade/20 px-2 py-0.5 text-[11px] font-semibold text-marmalade-700 dark:text-marmalade-300"
+                class="chip chip-accent"
               >
                 <Star :size="11" /> Default
               </span>
             </div>
             <p class="mt-0.5 text-xs text-text-muted">{{ engine.description }}</p>
-            <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-muted">
-              <span class="rounded-full bg-surface-2 px-2 py-0.5 font-medium uppercase">
-                {{ engine.languages.join(' · ') }}
-              </span>
-              <span class="rounded-full bg-surface-2 px-2 py-0.5">{{ formatBytes(engine.approxSize) }}</span>
-              <span class="rounded-full bg-surface-2 px-2 py-0.5">{{ engine.sampleRate }} Hz</span>
-              <span class="rounded-full bg-surface-2 px-2 py-0.5 uppercase">{{ engine.family }}</span>
-              <span
-                v-if="engine.installed"
-                class="rounded-full bg-success/15 px-2 py-0.5 font-medium text-success"
-              >
-                Installed
-              </span>
-              <span
-                v-else-if="engine.downloading"
-                class="rounded-full bg-marmalade/20 px-2 py-0.5 font-medium text-marmalade-700 dark:text-marmalade-300"
-              >
+            <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+              <span class="chip chip-muted uppercase">{{ engine.languages.join(' · ') }}</span>
+              <span class="chip chip-muted">{{ formatBytes(engine.approxSize) }}</span>
+              <span class="chip chip-muted">{{ engine.sampleRate }} Hz</span>
+              <span class="chip chip-muted uppercase">{{ engine.family }}</span>
+              <span v-if="engine.installed" class="chip chip-success">Installed</span>
+              <span v-else-if="engine.downloading" class="chip chip-accent">
                 Downloading · {{ percent(engine.id) }}%
               </span>
-              <span v-else class="rounded-full bg-surface-2 px-2 py-0.5">Not installed</span>
+              <span v-else class="chip chip-muted">Not installed</span>
             </div>
           </div>
 
@@ -133,13 +107,13 @@ async function handleSetDefault(engineId: string) {
             <template v-if="engine.installed">
               <button
                 v-if="!engines.installed.find((e) => e.id === engine.id)?.isDefault"
-                class="flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold hover:bg-marmalade/15"
+                class="btn-ghost press !px-3.5 !py-2 !text-xs"
                 @click="handleSetDefault(engine.id)"
               >
                 <Star :size="14" /> Set default
               </button>
               <button
-                class="flex items-center gap-1.5 rounded-full bg-danger/10 px-3.5 py-2 text-xs font-semibold text-danger hover:bg-danger/20"
+                class="press flex items-center gap-1.5 rounded-full bg-danger/10 px-3.5 py-2 text-xs font-semibold text-danger hover:bg-danger/20"
                 @click="handleDelete(engine.id)"
               >
                 <Trash2 :size="14" /> Delete
@@ -147,16 +121,12 @@ async function handleSetDefault(engineId: string) {
             </template>
             <button
               v-else-if="engine.downloading"
-              class="flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold hover:bg-danger/10 hover:text-danger"
+              class="press flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold hover:bg-danger/10 hover:text-danger"
               @click="engines.cancel(engine.id)"
             >
               <X :size="14" /> Cancel
             </button>
-            <button
-              v-else
-              class="flex items-center gap-1.5 rounded-full bg-marmalade px-4 py-2 text-xs font-semibold text-[#241500]"
-              @click="handleDownload(engine.id)"
-            >
+            <button v-else class="btn-primary press !px-4 !py-2 !text-xs" @click="handleDownload(engine.id)">
               <Download :size="14" /> Install
             </button>
           </div>
@@ -164,17 +134,14 @@ async function handleSetDefault(engineId: string) {
 
         <div v-if="engine.downloading" class="mt-4">
           <div class="h-1.5 overflow-hidden rounded-full bg-surface-2">
-            <div
-              class="h-full rounded-full bg-marmalade transition-all"
-              :style="{ width: `${percent(engine.id)}%` }"
-            />
+            <div class="h-full rounded-full bg-marmalade transition-all" :style="{ width: `${percent(engine.id)}%` }" />
           </div>
           <div class="mt-1 flex justify-between text-[11px] text-text-muted">
             <span class="flex items-center gap-1">
               <Loader2 :size="11" class="animate-spin" />
               {{ engine.downloading.file }}
             </span>
-            <span>
+            <span class="tabular-nums">
               {{ formatBytes(engine.downloading.downloaded) }} / {{ formatBytes(engine.downloading.total) }}
             </span>
           </div>
@@ -193,8 +160,8 @@ async function handleSetDefault(engineId: string) {
             >
               <div class="min-w-0">
                 <div class="font-medium">{{ voice.name }}</div>
-                <div class="text-text-muted">
-                  {{ voice.language.toUpperCase() }}<template v-if="voice.gender"> · {{ voice.gender }}</template>
+                <div class="flex items-center gap-1 text-text-muted">
+                  <Languages :size="10" /> {{ voice.language.toUpperCase() }}<template v-if="voice.gender"> · {{ voice.gender }}</template>
                 </div>
               </div>
               <button

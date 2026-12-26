@@ -1,31 +1,42 @@
 <script setup lang="ts">
-import { Disc3, Play, SkipBack, SkipForward } from 'lucide-vue-next'
+import { usePlayerStore } from '@/stores/player'
+import { formatDuration } from '@/lib/format'
+
+const player = usePlayerStore()
 </script>
 
 <template>
   <div class="mx-auto w-full max-w-4xl px-4 py-6 md:px-8 md:py-10">
     <header>
-      <h1 class="text-2xl font-bold tracking-tight md:text-3xl">Player</h1>
-      <p class="mt-1 text-sm text-text-muted">Listen to generated segments with continuous playback.</p>
+      <div class="eyebrow">Listen</div>
+      <h1 class="font-display mt-1 text-3xl font-semibold md:text-4xl">Player</h1>
+      <p class="mt-1 text-sm text-text-muted">Everything you have queued, in one place.</p>
     </header>
 
     <div
-      class="mt-10 flex flex-col items-center rounded-3xl border border-dashed border-border bg-surface/60 px-6 py-16 text-center"
+      v-if="player.queue.length === 0"
+      class="mt-8 flex flex-col items-center rounded-3xl border border-dashed border-border bg-surface/60 px-6 py-16 text-center"
     >
-      <div class="flex h-16 w-16 items-center justify-center rounded-full bg-marmalade/15 text-marmalade-600">
-        <Disc3 :size="32" />
-      </div>
-      <h2 class="mt-5 text-lg font-semibold">Player coming in M4</h2>
+      <h2 class="font-display text-xl font-semibold">Nothing queued</h2>
       <p class="mt-1 max-w-md text-sm text-text-muted">
-        Mini and full player, speed control, resume position and generate-ahead will live here.
+        Open a chapter and press play on any paragraph that is ready. It lands here and keeps playing down the chapter.
       </p>
-      <div class="mt-8 flex items-center gap-6 text-text-muted/50">
-        <SkipBack :size="24" />
-        <span class="flex h-14 w-14 items-center justify-center rounded-full bg-marmalade/20 text-marmalade-700">
-          <Play :size="24" />
-        </span>
-        <SkipForward :size="24" />
-      </div>
     </div>
+
+    <ol v-else class="mt-6 flex flex-col gap-2">
+      <li
+        v-for="(item, index) in player.queue"
+        :key="item.segmentId"
+        class="card press flex cursor-pointer items-center gap-3 p-3.5"
+        :class="player.current?.segmentId === item.segmentId ? '!border-marmalade bg-marmalade/5' : ''"
+        @click="player.playAt(index)"
+      >
+        <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-surface-2 font-mono text-xs font-bold text-text-muted">
+          {{ index + 1 }}
+        </span>
+        <span class="min-w-0 flex-1 truncate text-sm">{{ item.text }}</span>
+        <span class="chip chip-muted tabular-nums">{{ formatDuration(item.durationMs) }}</span>
+      </li>
+    </ol>
   </div>
 </template>

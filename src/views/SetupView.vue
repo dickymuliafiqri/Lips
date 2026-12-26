@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowRight, Check, Download, Globe, Languages, Sparkles, X } from 'lucide-vue-next'
+import { ArrowRight, Check, Download, Globe, Languages, X } from 'lucide-vue-next'
 import { useEnginesStore } from '@/stores/engines'
 import { formatBytes } from '@/lib/format'
 import type { CatalogEntry } from '@/lib/types'
@@ -21,8 +21,8 @@ onMounted(async () => {
 })
 
 const languageOptions = [
-  { code: 'id', label: 'Bahasa Indonesia', hint: 'Piper news_tts voice', icon: Languages },
-  { code: 'en', label: 'English', hint: 'Piper lessac voice', icon: Globe },
+  { code: 'id', label: 'Bahasa Indonesia', hint: 'Piper news_tts', icon: Languages },
+  { code: 'en', label: 'English', hint: 'Piper lessac', icon: Globe },
 ]
 
 function toggleLanguage(code: string) {
@@ -75,34 +75,32 @@ function percent(engineId: string) {
 
 <template>
   <div class="mx-auto w-full max-w-3xl px-4 py-8 md:px-8 md:py-14">
-    <!-- progress dots -->
+    <!-- progress -->
     <div class="mb-8 flex items-center gap-2">
       <span
         v-for="(s, i) in ['language', 'engines', 'ready'] as const"
         :key="s"
         class="h-1.5 flex-1 rounded-full"
-        :class="
-          ['language', 'engines', 'ready'].indexOf(step) >= i ? 'bg-marmalade' : 'bg-surface-2'
-        "
+        :class="['language', 'engines', 'ready'].indexOf(step) >= i ? 'bg-marmalade' : 'bg-surface-2'"
       />
     </div>
 
     <!-- Step 1: language -->
-    <section v-if="step === 'language'">
+    <section v-if="step === 'language'" class="rise">
       <div class="flex h-14 w-14 items-center justify-center rounded-2xl bg-marmalade/15 text-marmalade-600">
-        <Sparkles :size="28" />
+        <Download :size="26" :stroke-width="1.8" />
       </div>
-      <h1 class="mt-5 text-3xl font-bold tracking-tight">Welcome to Lips</h1>
-      <p class="mt-2 max-w-lg text-sm text-text-muted">
+      <h1 class="font-display mt-5 text-4xl font-semibold tracking-tight">Welcome to Lips</h1>
+      <p class="mt-2 max-w-lg text-sm leading-relaxed text-text-muted">
         Turn your novels into audiobooks, fully on this device. First, which languages do you read
-        most? This picks the voices to install.
+        most? That picks the voices to install.
       </p>
 
       <div class="mt-6 grid gap-3 sm:grid-cols-2">
         <button
           v-for="lang in languageOptions"
           :key="lang.code"
-          class="flex items-center gap-3 rounded-3xl border p-4 text-left transition-colors"
+          class="press flex items-center gap-3 rounded-3xl border p-4 text-left"
           :class="
             selectedLanguages.includes(lang.code)
               ? 'border-marmalade bg-marmalade/10'
@@ -112,13 +110,9 @@ function percent(engineId: string) {
         >
           <div
             class="flex h-11 w-11 items-center justify-center rounded-2xl"
-            :class="
-              selectedLanguages.includes(lang.code)
-                ? 'bg-marmalade text-[#241500]'
-                : 'bg-surface-2 text-text-muted'
-            "
+            :class="selectedLanguages.includes(lang.code) ? 'bg-marmalade text-accent-contrast' : 'bg-surface-2 text-text-muted'"
           >
-            <component :is="lang.icon" :size="20" />
+            <component :is="lang.icon" :size="20" :stroke-width="1.8" />
           </div>
           <div class="min-w-0 flex-1">
             <div class="font-semibold">{{ lang.label }}</div>
@@ -129,49 +123,39 @@ function percent(engineId: string) {
       </div>
 
       <div class="mt-8 flex items-center justify-between">
-        <button class="text-sm font-medium text-text-muted hover:text-text" @click="skip">Skip for now</button>
-        <button
-          class="flex items-center gap-2 rounded-full bg-marmalade px-5 py-2.5 text-sm font-semibold text-[#241500]"
-          @click="step = 'engines'"
-        >
+        <button class="press text-sm font-medium text-text-muted hover:text-text" @click="skip">Skip for now</button>
+        <button class="btn-primary press" @click="step = 'engines'">
           Continue <ArrowRight :size="17" />
         </button>
       </div>
     </section>
 
     <!-- Step 2: engines -->
-    <section v-else-if="step === 'engines'">
-      <h1 class="text-2xl font-bold tracking-tight">Recommended voices</h1>
+    <section v-else-if="step === 'engines'" class="rise">
+      <h1 class="font-display text-3xl font-semibold tracking-tight">Pick your voices</h1>
       <p class="mt-1 text-sm text-text-muted">
-        Models are downloaded from Hugging Face and stored on this device. You can add or remove
-        them later in Models.
+        Models come from Hugging Face and are stored on this device. Add or remove them later in
+        Models.
       </p>
 
       <ul class="mt-6 flex flex-col gap-3">
-        <li
-          v-for="engine in recommended"
-          :key="engine.id"
-          class="rounded-3xl border border-border bg-surface p-4"
-        >
+        <li v-for="engine in recommended" :key="engine.id" class="card p-4">
           <div class="flex items-start gap-3">
             <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-marmalade/15 text-marmalade-600">
-              <Download :size="20" />
+              <Download :size="20" :stroke-width="1.8" />
             </div>
             <div class="min-w-0 flex-1">
               <div class="font-semibold">{{ engine.name }}</div>
-              <div class="text-xs text-text-muted">
+              <div class="mt-0.5 text-xs text-text-muted">
                 {{ engine.languages.join(', ').toUpperCase() }} · {{ formatBytes(engine.approxSize) }} · {{ engine.sampleRate }} Hz
               </div>
             </div>
-            <span
-              v-if="engines.installedIds.has(engine.id)"
-              class="flex items-center gap-1 rounded-full bg-success/15 px-2.5 py-1 text-xs font-medium text-success"
-            >
+            <span v-if="engines.installedIds.has(engine.id)" class="chip chip-success">
               <Check :size="12" /> Installed
             </span>
             <button
               v-else-if="engines.downloads[engine.id]"
-              class="flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 text-xs font-medium text-text-muted"
+              class="chip chip-muted press"
               @click="engines.cancel(engine.id)"
             >
               <X :size="12" /> Cancel
@@ -184,7 +168,7 @@ function percent(engineId: string) {
             </div>
             <div class="mt-1 flex justify-between text-[11px] text-text-muted">
               <span>{{ engines.downloads[engine.id]?.file }}</span>
-              <span>
+              <span class="tabular-nums">
                 {{ formatBytes(engines.downloads[engine.id]?.downloaded) }} /
                 {{ formatBytes(engines.downloads[engine.id]?.total) }}
               </span>
@@ -193,19 +177,19 @@ function percent(engineId: string) {
         </li>
       </ul>
 
+      <p v-if="recommended.length === 0" class="mt-6 rounded-2xl border border-dashed border-border px-4 py-6 text-sm text-text-muted">
+        No voice matches the languages you picked yet.
+      </p>
+
       <p v-if="error" class="mt-4 rounded-xl bg-danger/10 px-3 py-2 text-sm text-danger">{{ error }}</p>
 
       <div class="mt-8 flex items-center justify-between">
-        <button class="text-sm font-medium text-text-muted hover:text-text" @click="step = 'language'">
+        <button class="press text-sm font-medium text-text-muted hover:text-text" @click="step = 'language'">
           Back
         </button>
         <div class="flex items-center gap-2">
-          <button class="text-sm font-medium text-text-muted hover:text-text" @click="skip">Skip</button>
-          <button
-            class="flex items-center gap-2 rounded-full bg-marmalade px-5 py-2.5 text-sm font-semibold text-[#241500] disabled:opacity-50"
-            :disabled="starting || downloadingCount > 0"
-            @click="downloadAll"
-          >
+          <button class="press text-sm font-medium text-text-muted hover:text-text" @click="skip">Skip</button>
+          <button class="btn-primary press" :disabled="starting || downloadingCount > 0" @click="downloadAll">
             <Download :size="17" />
             {{ starting || downloadingCount > 0 ? 'Downloading…' : 'Download & continue' }}
           </button>
@@ -214,22 +198,19 @@ function percent(engineId: string) {
     </section>
 
     <!-- Step 3: ready -->
-    <section v-else class="flex flex-col items-center text-center">
+    <section v-else class="rise flex flex-col items-center text-center">
       <div class="flex h-16 w-16 items-center justify-center rounded-full bg-success/15 text-success">
         <Check :size="32" :stroke-width="2.5" />
       </div>
-      <h1 class="mt-5 text-3xl font-bold tracking-tight">Ready</h1>
+      <h1 class="font-display mt-5 text-4xl font-semibold tracking-tight">Ready</h1>
       <p class="mt-2 max-w-md text-sm text-text-muted">
         {{
           engines.hasEngine
-            ? 'Voices are installed. Import your first chapter and hit Generate.'
-            : 'You can explore now. Generate stays disabled until you install a voice in Models.'
+            ? 'Voices are installed. Import your first chapter and press Generate.'
+            : 'You can look around now. Generate stays disabled until you install a voice in Models.'
         }}
       </p>
-      <button
-        class="mt-8 flex items-center gap-2 rounded-full bg-marmalade px-6 py-3 text-sm font-semibold text-[#241500]"
-        @click="finish"
-      >
+      <button class="btn-primary press mt-8" @click="finish">
         Go to Library <ArrowRight :size="17" />
       </button>
     </section>

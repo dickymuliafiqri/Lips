@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { BookOpen, Disc3, FolderDown, Settings } from 'lucide-vue-next'
 import MiniPlayer from '@/components/player/MiniPlayer.vue'
@@ -25,6 +25,17 @@ const isSetup = computed(() => route.name === 'setup')
 function isActive(name: string) {
   return activeName.value === name
 }
+
+// Press the wordmark five times for the keyboard shortcut hint.
+const logoTaps = ref(0)
+const hintOpen = ref(false)
+function tapLogo() {
+  logoTaps.value += 1
+  if (logoTaps.value >= 5) {
+    hintOpen.value = !hintOpen.value
+    logoTaps.value = 0
+  }
+}
 </script>
 
 <template>
@@ -33,18 +44,13 @@ function isActive(name: string) {
     <aside
       class="hidden md:flex md:w-60 md:flex-col md:shrink-0 border-r border-border bg-surface px-3 py-5"
     >
-      <button
-        class="mb-8 flex items-center gap-3 rounded-2xl px-3 py-2 text-left"
-        @click="router.push('/')"
-      >
-        <div
-          class="flex h-10 w-10 items-center justify-center rounded-xl bg-marmalade text-[#241500]"
-        >
-          <BookOpen :size="20" />
+      <button class="mb-8 flex items-center gap-3 rounded-2xl px-3 py-2 text-left press" @click="tapLogo(); router.push('/')">
+        <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-marmalade text-accent-contrast">
+          <BookOpen :size="20" :stroke-width="2.2" />
         </div>
         <div>
-          <div class="text-lg font-bold tracking-tight leading-none">Lips</div>
-          <div class="mt-0.5 text-xs text-text-muted">Audiobook studio</div>
+          <div class="font-display text-xl font-semibold leading-none">Lips</div>
+          <div class="mt-1 text-[11px] uppercase tracking-[0.14em] text-text-muted">Audiobook studio</div>
         </div>
       </button>
 
@@ -53,19 +59,28 @@ function isActive(name: string) {
           v-for="item in navItems"
           :key="item.name"
           :to="item.to"
-          class="flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium transition-colors"
+          class="press flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium"
           :class="
             isActive(item.name)
               ? 'bg-marmalade/15 text-marmalade-700 dark:text-marmalade-300'
               : 'text-text-muted hover:bg-surface-2 hover:text-text'
           "
         >
-          <component :is="item.icon" :size="20" :stroke-width="isActive(item.name) ? 2.4 : 2" />
+          <component :is="item.icon" :size="19" :stroke-width="isActive(item.name) ? 2.3 : 1.8" />
           {{ item.label }}
         </RouterLink>
       </nav>
 
-      <div class="mt-auto px-3 pt-6 text-xs text-text-muted">v0.1.0 · local &amp; offline</div>
+      <div v-if="hintOpen" class="mt-6 rounded-2xl border border-border bg-surface-2 p-3 text-xs text-text-muted">
+        <div class="mb-1 font-semibold text-text">Shortcuts</div>
+        <div class="flex justify-between py-0.5"><span>Import chapter</span><kbd>Ctrl I</kbd></div>
+        <div class="flex justify-between py-0.5"><span>Play / pause</span><kbd>Space</kbd></div>
+        <div class="flex justify-between py-0.5"><span>Next segment</span><kbd>→</kbd></div>
+      </div>
+
+      <div class="mt-auto px-3 pt-6 text-[11px] leading-relaxed text-text-muted">
+        v0.1.0<br />Everything stays on this device.
+      </div>
     </aside>
 
     <!-- Content -->
@@ -74,10 +89,7 @@ function isActive(name: string) {
     </main>
 
     <!-- Bottom bar: mini player (above) + mobile nav, on every screen size -->
-    <div
-      class="fixed inset-x-0 bottom-0 z-30 md:left-60"
-      style="padding-bottom: env(safe-area-inset-bottom)"
-    >
+    <div class="fixed inset-x-0 bottom-0 z-30 md:left-60" style="padding-bottom: env(safe-area-inset-bottom)">
       <MiniPlayer v-if="!isSetup" />
       <nav
         v-if="!isSetup"
@@ -87,14 +99,14 @@ function isActive(name: string) {
           v-for="item in navItems"
           :key="item.name"
           :to="item.to"
-          class="flex flex-1 flex-col items-center gap-0.5 py-2.5 text-[11px] font-medium transition-colors"
+          class="flex flex-1 flex-col items-center gap-0.5 py-2.5 text-[11px] font-medium"
           :class="isActive(item.name) ? 'text-marmalade-600 dark:text-marmalade-400' : 'text-text-muted'"
         >
           <span
             class="flex h-7 w-12 items-center justify-center rounded-full transition-colors"
             :class="isActive(item.name) ? 'bg-marmalade/20' : ''"
           >
-            <component :is="item.icon" :size="20" :stroke-width="isActive(item.name) ? 2.4 : 2" />
+            <component :is="item.icon" :size="19" :stroke-width="isActive(item.name) ? 2.3 : 1.8" />
           </span>
           {{ item.label }}
         </RouterLink>
@@ -102,3 +114,16 @@ function isActive(name: string) {
     </div>
   </div>
 </template>
+
+<style scoped>
+kbd {
+  border-radius: 0.375rem;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  padding: 0 0.35rem;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+</style>

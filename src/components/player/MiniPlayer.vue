@@ -32,7 +32,7 @@ const progressPercent = () => {
 
     <div class="mx-auto flex w-full max-w-5xl items-center gap-3 px-4 py-2.5">
       <button
-        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-marmalade text-[#241500]"
+        class="press flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-marmalade text-accent-contrast"
         @click="player.toggle()"
       >
         <Pause v-if="player.playing" :size="18" />
@@ -56,21 +56,21 @@ const progressPercent = () => {
 
       <div class="flex shrink-0 items-center gap-1">
         <button
-          class="rounded-full p-2 text-text-muted hover:bg-surface-2 disabled:opacity-40"
+          class="press rounded-full p-2 text-text-muted hover:bg-surface-2 disabled:opacity-40"
           :disabled="!player.hasPrev"
           @click="player.prev()"
         >
-          <SkipBack :size="17" />
+          <SkipBack :size="17" :stroke-width="1.8" />
         </button>
         <button
-          class="rounded-full p-2 text-text-muted hover:bg-surface-2 disabled:opacity-40"
+          class="press rounded-full p-2 text-text-muted hover:bg-surface-2 disabled:opacity-40"
           :disabled="!player.hasNext"
           @click="player.next()"
         >
-          <SkipForward :size="17" />
+          <SkipForward :size="17" :stroke-width="1.8" />
         </button>
-        <button class="rounded-full p-2 text-text-muted hover:bg-surface-2" @click="player.clear()">
-          <X :size="17" />
+        <button class="press rounded-full p-2 text-text-muted hover:bg-surface-2" @click="player.clear()">
+          <X :size="17" :stroke-width="1.8" />
         </button>
       </div>
     </div>
