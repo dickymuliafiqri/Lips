@@ -21,10 +21,8 @@ import {
   FileDown,
   Library,
   Crosshair,
-  Wand2,
 } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useEnginesStore } from '@/stores/engines'
 import { useGenerationStore } from '@/stores/generation'
 import { usePlayerStore } from '@/stores/player'
@@ -222,16 +220,6 @@ async function load() {
   try {
     chapter.value = await store.getChapter(chapterId.value)
     segments.value = await store.listSegments(chapterId.value)
-    // Word timings arrive as a JSON string in the row.
-    for (const segment of segments.value) {
-      if (!segment.words && segment.wordsJson) {
-        try {
-          segment.words = JSON.parse(segment.wordsJson)
-        } catch {
-          segment.words = null
-        }
-      }
-    }
     generation.setSegments(segments.value)
     // Only derive the picker values from the data on first load; after that the
     // user's own choice in the picker must survive reloads and regeneration.
@@ -446,56 +434,6 @@ async function maybeResume() {
 const isGeneratingSegment = (segment: Segment) => generation.currentSegmentId === segment.id
 const isPlayingSegment = (segment: Segment) => player.current?.segmentId === segment.id && player.playing
 
-/* ---- aligner ---- */
-const aligning = ref<string | null>(null)
-const alignerInstalled = ref(false)
-const alignProgress = ref<{ done: number; total: number } | null>(null)
-let unlistenAlign: UnlistenFn | null = null
-let unlistenAligned: UnlistenFn | null = null
-
-async function loadAlignerStatus() {
-  if (!isTauri()) return
-  try {
-    const status = await call<{ installed: boolean }>('get_aligner_status')
-    alignerInstalled.value = status.installed
-  } catch {
-    alignerInstalled.value = false
-  }
-}
-
-async function alignSegment(segment: Segment) {
-  if (aligning.value || generation.running) return
-  aligning.value = segment.id
-  error.value = null
-  try {
-    const words = await call<{ startMs: number; endMs: number; text: string }[]>('align_segment', {
-      segmentId: segment.id,
-    })
-    segment.words = words
-    segment.wordsJson = JSON.stringify(words)
-  } catch (e) {
-    error.value = String(e)
-  } finally {
-    aligning.value = null
-  }
-}
-
-async function alignChapter() {
-  if (aligning.value || generation.running || !segments.value.length) return
-  aligning.value = 'chapter'
-  error.value = null
-  try {
-    await call<number>('align_chapter', { chapterId: chapterId.value, force: false })
-    await load()
-    await cacheAudioPaths()
-  } catch (e) {
-    error.value = String(e)
-  } finally {
-    aligning.value = null
-    alignProgress.value = null
-  }
-}
-
 /**
  * Karaoke highlight. With real word timings (segment.words) the exact word
  * lights up; without them the highlight sweeps the paragraph by character
@@ -536,7 +474,7 @@ function toggleExpanded(segment: Segment) {
 }
 
 onMounted(async () => {
-  await Promise.all([load(), engines.loadAll(), loadAlignerStatus()])
+  await Promise.all([load(), engines.loadAll()])
   await cacheAudioPaths()
   // Only build the chapter queue when nothing is playing, so opening this
   // page never interrupts audio from another chapter.
@@ -546,29 +484,12 @@ onMounted(async () => {
   await maybeResume()
   window.addEventListener('keydown', onKeydown)
   listEl.value?.addEventListener('scroll', onUserScroll, { passive: true })
-  unlistenAlign = await listen<{ done: number; total: number }>('align-progress', (event) => {
-    alignProgress.value = event.payload
-  })
-  unlistenAligned = await listen<{ segmentId: string; words?: { startMs: number; endMs: number; text: string }[] }>(
-    'segment-aligned',
-    (event) => {
-      const seg = segments.value.find((s) => s.id === event.payload.segmentId)
-      if (seg && Array.isArray(event.payload.words)) {
-        seg.words = event.payload.words
-        seg.wordsJson = JSON.stringify(event.payload.words)
-      }
-    },
-  )
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   listEl.value?.removeEventListener('scroll', onUserScroll)
   if (scrollTimer) window.clearTimeout(scrollTimer)
-  unlistenAlign?.()
-  unlistenAlign = null
-  unlistenAligned?.()
-  unlistenAligned = null
 })
 watch(chapterId, async () => {
   audioFiles.value = {}
@@ -693,17 +614,6 @@ watch(
       </div>
 
       <div class="flex items-center gap-1.5">
-        <button
-          v-if="alignerInstalled && doneCount > 0"
-          class="press flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold text-text hover:bg-marmalade/15 disabled:opacity-50"
-          :disabled="!!aligning || generation.running"
-          title="Create word timings for every ready paragraph (karaoke highlight)"
-          @click="alignChapter"
-        >
-          <Loader2 v-if="aligning === 'chapter'" :size="13" class="animate-spin" />
-          <Wand2 v-else :size="13" />
-          {{ alignProgress ? `Aligning ${alignProgress.done}/${alignProgress.total}…` : 'Align words' }}
-        </button>
         <button
           class="press flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold text-text hover:bg-marmalade/15"
           title="Save this chapter as one audio file"
@@ -891,17 +801,6 @@ watch(
                 @click="regenerateSegment(segment)"
               >
                 <RefreshCw :size="11" /> Regenerate
-              </button>
-              <button
-                v-if="segment.status === 'done'"
-                class="press flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 text-[11px] font-semibold text-text hover:bg-marmalade/15 disabled:opacity-40"
-                :disabled="aligning === segment.id"
-                :title="segment.words ? 'Re-align this paragraph with the aligner' : 'Create word timings for karaoke'"
-                @click="alignSegment(segment)"
-              >
-                <Loader2 v-if="aligning === segment.id" :size="11" class="animate-spin" />
-                <Wand2 v-else :size="11" />
-                {{ segment.words ? 'Re-align' : 'Align words' }}
               </button>
               <button
                 class="press flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold text-text-muted hover:bg-surface-2"

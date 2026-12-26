@@ -1,50 +1,48 @@
 # Aligner word-timing for karaoke
 
-Status: **implemented** (M6). This replaces the proportional karaoke estimate in `ChapterView.vue` with real per-word timings.
+Goal: replace the proportional karaoke estimate in `ChapterView.vue` with real per-word timings so the highlight lands on the word the voice is saying.
 
-## Decision
+## What exists today
 
-Open question 1 is settled as **option B, the multilingual wav2vec2/MMS CTC aligner**, using the Rust crate `voxalign` (Burn inference, CPU by default). MMS covers Indonesian (`ind`, verified on a real clip upstream) and English in one model, and runs fully offline with no Python.
-Open question 2: alignment runs **automatically after each paragraph is generated** (setting `align_after_generate`, default on once the aligner is installed), plus manual buttons for one paragraph and the whole chapter. It is opt-in by installing the aligner, because it roughly doubles generation time.
+- `segments.words_json` (migration v5) holds an optional JSON array `[{ startMs, endMs, text }]`.
+- `Segment.words` in the frontend; `karaokeClass()` uses it when present and falls back to character-share otherwise.
+- Nothing writes `words_json` yet.
 
-## What exists
+## Options
 
-- `segments.words_json` (migration v5) holds `[{ startMs, endMs, text }]`.
-- `Segment.wordsJson` comes from `list_segments`; the frontend parses it into `Segment.words`.
-- `karaokeClass()` uses real timings when present and falls back to a character-share estimate otherwise.
-- `src-tauri/src/aligner.rs`: aligner download, loading, per-segment and per-chapter alignment, auto-align hook in the generation job.
-- `src-tauri/src/engine/align_words.rs`: matching the aligner's timed units back onto the segment's original tokens, with normalization.
+| Option | How | Pros | Cons |
+|---|---|---|---|
+| **A. sherpa-onnx forced aligner** | Add the `sherpa-onnx` Rust crate (C API, already supports Android/iOS), download a MFA acoustic model + lexicon, align each segment's WAV against its text | Word *and* phone tiers, one library for the whole pipeline, runs offline | English MFA model exists; the Indonesian model has to be checked (MFA acoustic model availability), models are hundreds of MB |
+| **B. wav2vec2 CTC aligner in Rust** | Crates `wav2vec2-rs`, `voxalign` or `rlx-wav2vec2-asr` on `ort` + a multilingual wav2vec2 ONNX (MMS is multilingual, Indonesian included) | Small model (~300 MB for full, quantized less), pure ONNX, can run on mobile | Extra model per language family; needs a lexicon/G2P for the target language |
+| **C. Engine-native timings** | Supertonic's duration predictor already returns per-token durations; map tokens → words | No extra model, free | Token space is the model's internal text ids, not words; mapping is approximate and engine-specific |
+| **D. Piper phoneme durations** | VITS duration predictor output per phoneme | Same engine, no extra model | Requires exposing intermediate ONNX outputs; not all exports include them |
 
-## Model
+Recommendation: **B** for Indonesian (MMS wav2vec2 is multilingual and works with `ort` we already use), with **A** as the reference implementation for English.
 
-- Default: `AxonPod/voxalign-mms-300m` (a voxalign-converted MMS checkpoint; `voxalign.json` + `model.bpk`).
-- Stored in `app_data_dir/aligners/<id>/` with an `aligner.json` manifest.
-- Downloaded from Engines → "Word aligner → Install aligner" (progress events `aligner-download-progress`).
-- English can alternatively use `AxonPod/voxalign-xlsr-53-english`.
+## Mechanism (chosen design)
 
-## Mechanism
+1. After a segment is synthesized (`synth_one`), if an aligner model is installed and the setting `align_after_generate` is on, run alignment on the WAV + segment text.
+2. Normalize the aligner's word intervals to the segment's own text tokens (lowercase, strip punctuation) and match them back to the original word spans in order.
+3. Store the result in `segments.words_json`. Never overwrite on failure: leave `NULL` and keep the estimate.
+4. The UI reads `segment.words` (already wired).
 
-1. After `synth_one` succeeds in `generate_chapter`, if the aligner is installed and `align_after_generate` is not `false`, `maybe_auto_align` runs.
-2. It reads the segment WAV (16-bit PCM), calls `Aligner::align(samples, rate, text, options)` with the language detected from the text (`id` or `en`), and gets timed word elements back.
-3. `match_words` maps those units onto the original tokens in order, interpolates tokens the aligner could not spell (numbers, OOV) and enforces sorted, non-overlapping, in-range timings.
-4. The result is written to `segments.words_json` and emitted as `segment-aligned` (the UI highlights live). On any failure the column is left untouched and the UI keeps the estimate.
+## Data shape
 
-## UI
+```json
+[{ "startMs": 0, "endMs": 220, "text": "Pada" }, { "startMs": 220, "endMs": 540, "text": "suatu" }]
+```
 
-- Chapter header: **Align words** (whole chapter, skips paragraphs that already have timings).
-- Per paragraph (expanded): **Align words / Re-align**.
-- Engines page: the aligner card with install / cancel / progress.
+Invariants: sorted, non-overlapping, `startMs >= 0`, `endMs <= duration_ms + 50`, one entry per non-space token of the segment text.
 
-## Invariants
+## Requirements
 
-`sorted`, non-overlapping, `startMs >= 0`, `endMs <= duration_ms + 50`, one entry per non-space token of the segment text.
+- Aligner model asset (~100-300 MB) downloaded like engines, stored in `app_data_dir/aligners/<id>/`, with a manifest (`aligner.json`: id, language(s), model files, sample rate, lexicon path).
+- A new command `align_segment(segment_id)` and a batch `align_chapter(chapter_id)` with progress events.
+- A setting to disable auto-alignment (CPU cost) and a per-segment "Re-align" button.
+- Tests: matching function (aligner tokens ↔ original tokens), JSON round-trip, and a fixture WAV + text pair aligned end to end once a model is present.
+- Mobile: alignment on `ort` with CPU EP is fine; keep it optional because it roughly doubles generation time.
 
-## Tests
+## Open questions
 
-- Rust: matching (one-to-one, scrambled order, unmatched tokens interpolated, empty fallback), JSON round-trip, invariants; aligner manifest/settings tests.
-- The end-to-end test with a real model and WAV is manual (the model is a large download): install the aligner, generate a paragraph, press Align words, and check the karaoke highlight.
-
-## Known limits
-
-- The MMS aligner is trained on Latin-script languages; Indonesian works as Latin text, but non-Latin scripts (e.g. Japanese) would need another model.
-- Alignment adds CPU time per paragraph; on slow phones, disable auto-alignment in settings (`align_after_generate = false`).
+1. Which exact Indonesian acoustic model (MFA id model, or MMS wav2vec2 checkpoint) to standardize on?
+2. Auto-align every segment, or only when the user opens karaoke mode / a chapter?

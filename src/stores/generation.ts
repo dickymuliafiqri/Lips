@@ -39,7 +39,6 @@ export const useGenerationStore = defineStore('generation', () => {
   let unlistenProgress: UnlistenFn | null = null
   let unlistenJob: UnlistenFn | null = null
   let unlistenDone: UnlistenFn | null = null
-  let unlistenAligned: UnlistenFn | null = null
 
   const progress = () => (total.value > 0 ? Math.round((done.value / total.value) * 100) : 0)
 
@@ -74,24 +73,15 @@ export const useGenerationStore = defineStore('generation', () => {
     unlistenDone = await listen<SegmentDone>('segment-done', (event) => {
       applyDone(event.payload)
     })
-    unlistenAligned = await listen<{ segmentId: string; words?: unknown }>('segment-aligned', (event) => {
-      const seg = segments.value.find((s) => s.id === event.payload.segmentId)
-      if (seg && Array.isArray(event.payload.words)) {
-        seg.words = event.payload.words as { startMs: number; endMs: number; text: string }[]
-        seg.wordsJson = JSON.stringify(event.payload.words)
-      }
-    })
   }
 
   function detachListeners() {
     unlistenProgress?.()
     unlistenJob?.()
     unlistenDone?.()
-    unlistenAligned?.()
     unlistenProgress = null
     unlistenJob = null
     unlistenDone = null
-    unlistenAligned = null
   }
 
   function setSegments(next: Segment[]) {
@@ -153,18 +143,6 @@ export const useGenerationStore = defineStore('generation', () => {
       applyDone(result)
       // The backend decides the real effort (fallbacks included); mirror it.
       seg!.effort = await call<SegmentEffort>('get_segment_effort', { segmentId })
-      // Fresh audio invalidates old timings; alignment may have re-run automatically.
-      seg!.words = null
-      seg!.wordsJson = null
-      try {
-        const raw = await call<string | null>('get_segment_words', { segmentId })
-        if (raw) {
-          seg!.wordsJson = raw
-          seg!.words = JSON.parse(raw)
-        }
-      } catch {
-        /* no timings: UI falls back to the estimate */
-      }
       if (result.errorMsg) lastError.value = result.errorMsg
     } catch (e) {
       lastError.value = String(e)

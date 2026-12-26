@@ -1,7 +1,6 @@
 //! Engine layer: a small trait every TTS family implements, plus the registry
 //! that turns a model folder on disk into a usable engine instance.
 
-pub mod align_words;
 pub mod audio;
 pub mod catalog;
 pub mod manifest;
