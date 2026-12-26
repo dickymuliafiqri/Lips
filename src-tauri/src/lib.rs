@@ -1,6 +1,9 @@
 pub mod commands;
+pub mod engine;
+pub mod engine_commands;
 
 use commands::{Db, MIGRATION_DESCRIPTION, MIGRATION_VERSION, SCHEMA};
+use engine::EngineLoader;
 use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
 
@@ -26,7 +29,19 @@ pub fn run() {
         )
         .setup(|app| {
             let conn = commands::open_database(app)?;
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| format!("app data dir: {e}"))?;
+            let audio_dir = engine::store::audio_root(&data_dir);
+            std::fs::create_dir_all(&audio_dir)
+                .map_err(|e| format!("create audio dir {}: {e}", audio_dir.display()))?;
+            app.asset_protocol_scope()
+                .allow_directory(&data_dir, true)
+                .map_err(|e| format!("asset scope: {e}"))?;
             app.manage(Db(std::sync::Mutex::new(conn)));
+            app.manage(EngineLoader::new(engine::EngineRegistry::builtin()));
+            app.manage(engine_commands::DownloadState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -37,6 +52,20 @@ pub fn run() {
             commands::create_chapter,
             commands::get_chapter,
             commands::list_segments,
+            engine_commands::list_catalog,
+            engine_commands::list_installed_engines,
+            engine_commands::download_engine,
+            engine_commands::cancel_download,
+            engine_commands::delete_engine,
+            engine_commands::set_default_engine,
+            engine_commands::get_setup_state,
+            engine_commands::set_setup_done,
+            engine_commands::synth_segment,
+            engine_commands::set_segment_status,
+            engine_commands::read_segment_audio,
+            engine_commands::segment_audio_path,
+            engine_commands::get_setting,
+            engine_commands::set_setting,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lips");

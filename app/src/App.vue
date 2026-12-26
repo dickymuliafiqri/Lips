@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { BookOpen, Disc3, FolderDown, Settings } from 'lucide-vue-next'
+import MiniPlayer from '@/components/player/MiniPlayer.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -18,6 +19,8 @@ const activeName = computed(() => {
   if (route.name === 'book' || route.name === 'chapter') return 'library'
   return String(route.name ?? 'library')
 })
+
+const isSetup = computed(() => route.name === 'setup')
 
 function isActive(name: string) {
   return activeName.value === name
@@ -66,30 +69,36 @@ function isActive(name: string) {
     </aside>
 
     <!-- Content -->
-    <main class="flex-1 min-w-0 min-h-0 overflow-y-auto pb-24 md:pb-0">
+    <main class="flex-1 min-w-0 min-h-0 overflow-y-auto pb-40 md:pb-20">
       <RouterView />
     </main>
 
-    <!-- Mobile bottom navigation -->
-    <nav
-      class="fixed inset-x-0 bottom-0 z-30 flex items-stretch justify-around border-t border-border bg-surface/95 backdrop-blur md:hidden"
+    <!-- Bottom bar: mini player (above) + mobile nav, on every screen size -->
+    <div
+      class="fixed inset-x-0 bottom-0 z-30 md:left-60"
       style="padding-bottom: env(safe-area-inset-bottom)"
     >
-      <RouterLink
-        v-for="item in navItems"
-        :key="item.name"
-        :to="item.to"
-        class="flex flex-1 flex-col items-center gap-0.5 py-2.5 text-[11px] font-medium transition-colors"
-        :class="isActive(item.name) ? 'text-marmalade-600 dark:text-marmalade-400' : 'text-text-muted'"
+      <MiniPlayer v-if="!isSetup" />
+      <nav
+        v-if="!isSetup"
+        class="flex items-stretch justify-around border-t border-border bg-surface/95 backdrop-blur md:hidden"
       >
-        <span
-          class="flex h-7 w-12 items-center justify-center rounded-full transition-colors"
-          :class="isActive(item.name) ? 'bg-marmalade/20' : ''"
+        <RouterLink
+          v-for="item in navItems"
+          :key="item.name"
+          :to="item.to"
+          class="flex flex-1 flex-col items-center gap-0.5 py-2.5 text-[11px] font-medium transition-colors"
+          :class="isActive(item.name) ? 'text-marmalade-600 dark:text-marmalade-400' : 'text-text-muted'"
         >
-          <component :is="item.icon" :size="20" :stroke-width="isActive(item.name) ? 2.4 : 2" />
-        </span>
-        {{ item.label }}
-      </RouterLink>
-    </nav>
+          <span
+            class="flex h-7 w-12 items-center justify-center rounded-full transition-colors"
+            :class="isActive(item.name) ? 'bg-marmalade/20' : ''"
+          >
+            <component :is="item.icon" :size="20" :stroke-width="isActive(item.name) ? 2.4 : 2" />
+          </span>
+          {{ item.label }}
+        </RouterLink>
+      </nav>
+    </div>
   </div>
 </template>

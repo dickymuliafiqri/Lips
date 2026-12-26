@@ -1,0 +1,133 @@
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { call, isTauri } from '@/lib/tauri'
+import type {
+  CatalogEntry,
+  DownloadProgress,
+  InstalledEngine,
+  SetupState,
+} from '@/lib/types'
+
+export const useEnginesStore = defineStore('engines', () => {
+  const catalog = ref<CatalogEntry[]>([])
+  const installed = ref<InstalledEngine[]>([])
+  const downloads = ref<Record<string, DownloadProgress>>({})
+  const setupState = ref<SetupState>({ setupDone: false, hasEngine: false })
+  const loading = ref(false)
+  const error = ref<string | null>(null)
+
+  let unlisteners: UnlistenFn[] = []
+
+  const installedIds = computed(() => new Set(installed.value.map((e) => e.id)))
+  const defaultEngine = computed(() => installed.value.find((e) => e.isDefault) ?? null)
+  const hasEngine = computed(() => installed.value.length > 0)
+
+  function catalogWithState() {
+    return catalog.value.map((entry) => ({
+      ...entry,
+      installed: entry.installed || installedIds.value.has(entry.id),
+      downloading: downloads.value[entry.id] ?? null,
+    }))
+  }
+
+  async function loadCatalog() {
+    catalog.value = await call<CatalogEntry[]>('list_catalog')
+  }
+
+  async function loadInstalled() {
+    installed.value = await call<InstalledEngine[]>('list_installed_engines')
+  }
+
+  async function loadSetupState() {
+    setupState.value = await call<SetupState>('get_setup_state')
+    return setupState.value
+  }
+
+  async function loadAll() {
+    if (!isTauri()) return
+    loading.value = true
+    error.value = null
+    try {
+      await Promise.all([loadCatalog(), loadInstalled(), loadSetupState()])
+    } catch (e) {
+      error.value = String(e)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function download(engineId: string) {
+    if (downloads.value[engineId]) return
+    downloads.value[engineId] = { engineId, file: 'model', downloaded: 0, total: 0 }
+    try {
+      await call<void>('download_engine', { engineId })
+      await Promise.all([loadCatalog(), loadInstalled()])
+    } finally {
+      delete downloads.value[engineId]
+    }
+  }
+
+  async function cancel(engineId: string) {
+    await call<void>('cancel_download', { engineId })
+  }
+
+  async function remove(engineId: string) {
+    await call<void>('delete_engine', { engineId })
+    await Promise.all([loadCatalog(), loadInstalled()])
+  }
+
+  async function setDefault(engineId: string) {
+    await call<void>('set_default_engine', { engineId })
+    await loadInstalled()
+  }
+
+  async function finishSetup() {
+    await call<void>('set_setup_done', { done: true })
+    setupState.value = { ...setupState.value, setupDone: true }
+  }
+
+  async function attachListeners() {
+    if (!isTauri() || unlisteners.length > 0) return
+    unlisteners = await Promise.all([
+      listen<DownloadProgress>('engine-download-progress', (event) => {
+        downloads.value[event.payload.engineId] = event.payload
+      }),
+      listen<unknown>('engine-download-failed', () => {
+        downloads.value = {}
+      }),
+      listen<string>('engine-installed', () => {
+        void loadInstalled()
+      }),
+    ])
+  }
+
+  function detachListeners() {
+    unlisteners.forEach((unlisten) => unlisten())
+    unlisteners = []
+  }
+
+  return {
+    catalog,
+    installed,
+    downloads,
+    setupState,
+    loading,
+    error,
+    installedIds,
+    defaultEngine,
+    hasEngine,
+    catalogWithState,
+    loadCatalog,
+    loadInstalled,
+    loadSetupState,
+    loadAll,
+    download,
+    cancel,
+    remove,
+    setDefault,
+    finishSetup,
+    attachListeners,
+    detachListeners,
+  }
+})

@@ -35,3 +35,71 @@ export interface Segment {
   errorMsg: string | null
   updatedAt: number
 }
+
+/* ---- engines ---- */
+
+export interface CatalogVoice {
+  id: string
+  name: string
+  language: string
+  gender: string | null
+}
+
+export interface CatalogEntry {
+  id: string
+  name: string
+  family: string
+  languages: string[]
+  voices: CatalogVoice[]
+  sampleRate: number
+  approxSize: number
+  description: string
+  installed: boolean
+}
+
+export interface EngineVoice {
+  id: string
+  name: string
+  language: string
+  gender: string | null
+}
+
+export interface InstalledEngine {
+  id: string
+  name: string
+  family: string
+  languages: string[]
+  voices: EngineVoice[]
+  sampleRate: number
+  modelDir: string
+  installedAt: number | null
+  isDefault: boolean
+  sizeBytes: number
+}
+
+export interface DownloadProgress {
+  engineId: string
+  file: string
+  downloaded: number
+  total: number
+}
+
+export interface SetupState {
+  setupDone: boolean
+  hasEngine: boolean
+}
+
+/* ---- synthesis ---- */
+
+export interface SegmentDone {
+  segmentId: string
+  chapterId: string
+  idx: number
+  status: SegmentStatus
+  audioPath: string | null
+  audioFile: string | null
+  durationMs: number | null
+  engineId: string | null
+  voiceId: string | null
+  errorMsg: string | null
+}

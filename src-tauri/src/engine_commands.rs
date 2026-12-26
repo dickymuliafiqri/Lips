@@ -1,0 +1,660 @@
+//! Engine commands: catalog, install/uninstall from Hugging Face, defaults,
+//! segment synthesis and audio access.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use base64::Engine as _;
+use futures_util::StreamExt;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use tauri::{Emitter, Manager, State};
+use tokio::io::AsyncWriteExt;
+
+use crate::commands::Db;
+use crate::engine::{
+    catalog::{self, CatalogEngine},
+    manifest::EngineManifest,
+    store,
+    EngineLoader, SynthRequest,
+};
+
+type CmdResult<T> = Result<T, String>;
+
+/// Cancellation flags for in-flight downloads, keyed by engine id.
+pub struct DownloadState(pub std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<AtomicBool>>>);
+
+impl Default for DownloadState {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new(std::collections::HashMap::new()))
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogEntry {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub family: &'static str,
+    pub languages: Vec<&'static str>,
+    pub voices: Vec<catalog::CatalogVoice>,
+    pub sample_rate: u32,
+    pub approx_size: u64,
+    pub description: &'static str,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgress {
+    pub engine_id: String,
+    pub file: String,
+    pub downloaded: u64,
+    pub total: u64,
+}
+
+fn app_data(app: &tauri::AppHandle) -> CmdResult<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir: {e}"))
+}
+
+/// Opens the same SQLite file the main connection uses, for use inside a
+/// long-running command where holding the shared mutex across awaits is not
+/// possible.
+fn open_worker_db(app: &tauri::AppHandle) -> CmdResult<Connection> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("app config dir: {e}"))?;
+    let conn = Connection::open(dir.join("lips.db")).map_err(|e| format!("open db: {e}"))?;
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
+        .map_err(|e| format!("pragma: {e}"))?;
+    Ok(conn)
+}
+
+fn default_engine_id(conn: &Connection) -> CmdResult<Option<String>> {
+    let from_db: Option<String> = conn
+        .query_row(
+            "SELECT id FROM engines WHERE is_default = 1 LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    if from_db.is_some() {
+        return Ok(from_db);
+    }
+    let from_settings: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = 'default_engine'", [], |r| r.get(0))
+        .ok();
+    Ok(from_settings)
+}
+
+// ---------------------------------------------------------------------------
+// Catalog & installed engines
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn list_catalog(app: tauri::AppHandle) -> CmdResult<Vec<CatalogEntry>> {
+    let data_dir = app_data(&app)?;
+    Ok(catalog::CATALOG
+        .iter()
+        .map(|engine| CatalogEntry {
+            id: engine.id,
+            name: engine.name,
+            family: engine.family,
+            languages: engine.languages.to_vec(),
+            voices: engine.voices.to_vec(),
+            sample_rate: engine.sample_rate,
+            approx_size: engine.approx_size,
+            description: engine.description,
+            installed: store::is_installed(&data_dir, engine.id),
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn list_installed_engines(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+) -> CmdResult<Vec<store::InstalledEngine>> {
+    let data_dir = app_data(&app)?;
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let manifests = store::list_installed_manifests(&data_dir);
+    let mut out = Vec::with_capacity(manifests.len());
+    for manifest in manifests {
+        let dir = store::engine_dir(&data_dir, &manifest.id);
+        let installed_at: Option<i64> = conn
+            .query_row("SELECT installed_at FROM engines WHERE id = ?1", [&manifest.id], |r| r.get(0))
+            .ok();
+        let is_default: bool = conn
+            .query_row("SELECT is_default FROM engines WHERE id = ?1", [&manifest.id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map(|v| v == 1)
+            .unwrap_or(false);
+        out.push(store::InstalledEngine {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            family: manifest.family.clone(),
+            languages: manifest.languages.clone(),
+            voices: manifest.voices.clone(),
+            sample_rate: manifest.sample_rate,
+            model_dir: dir.to_string_lossy().to_string(),
+            installed_at,
+            is_default,
+            size_bytes: store::dir_size_bytes(&dir),
+        });
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Download
+// ---------------------------------------------------------------------------
+
+/// Streams one URL into `dest`, emitting `engine-download-progress` events.
+async fn download_file(
+    app: &tauri::AppHandle,
+    engine_id: &str,
+    file_label: &str,
+    url: &str,
+    dest: &Path,
+    cancel: &AtomicBool,
+    base_bytes: u64,
+    total_all: u64,
+) -> CmdResult<u64> {
+    let client = reqwest::Client::builder()
+        .user_agent("Lips/0.1 (Tauri audiobook TTS)")
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("download {url}: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("download {url}: HTTP {}", response.status()));
+    }
+    let total = response.content_length().unwrap_or(0);
+
+    let mut file = tokio::fs::File::create(dest)
+        .await
+        .map_err(|e| format!("create {}: {e}", dest.display()))?;
+    let mut stream = response.bytes_stream();
+    let mut written: u64 = 0;
+
+    while let Some(chunk) = stream.next().await {
+        if cancel.load(Ordering::Relaxed) {
+            drop(file);
+            let _ = tokio::fs::remove_file(dest).await;
+            return Err("download cancelled".to_string());
+        }
+        let chunk = chunk.map_err(|e| format!("download stream: {e}"))?;
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("write {}: {e}", dest.display()))?;
+        written += chunk.len() as u64;
+        let _ = app.emit(
+            "engine-download-progress",
+            DownloadProgress {
+                engine_id: engine_id.to_string(),
+                file: file_label.to_string(),
+                downloaded: base_bytes + written,
+                total: total_all.max(base_bytes + total),
+            },
+        );
+    }
+    file.flush().await.map_err(|e| format!("flush: {e}"))?;
+    Ok(written)
+}
+
+async fn download_engine_inner(
+    app: &tauri::AppHandle,
+    engine: &'static CatalogEngine,
+    db: &Db,
+    downloads: &DownloadState,
+) -> CmdResult<()> {
+    let data_dir = app_data(app)?;
+    let final_dir = store::engine_dir(&data_dir, engine.id);
+    if store::is_installed(&data_dir, engine.id) {
+        return Ok(());
+    }
+
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    {
+        let mut guard = downloads.0.lock().map_err(|e| e.to_string())?;
+        guard.insert(engine.id.to_string(), cancel.clone());
+    }
+
+    let temp_dir = data_dir.join("downloads").join(engine.id);
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).map_err(|e| format!("create temp dir: {e}"))?;
+
+    let model_name = CatalogEngine::file_name(engine.model_path);
+    let config_name = CatalogEngine::file_name(engine.config_path);
+    let model_tmp = temp_dir.join(model_name);
+    let config_tmp = temp_dir.join(config_name);
+
+    let result = async {
+        let model_bytes = download_file(
+            app,
+            engine.id,
+            "model",
+            &engine.model_url(),
+            &model_tmp,
+            &cancel,
+            0,
+            engine.approx_size,
+        )
+        .await?;
+        download_file(
+            app,
+            engine.id,
+            "config",
+            &engine.config_url(),
+            &config_tmp,
+            &cancel,
+            model_bytes,
+            engine.approx_size,
+        )
+        .await?;
+        Ok::<(), String>(())
+    }
+    .await;
+
+    {
+        let mut guard = downloads.0.lock().map_err(|e| e.to_string())?;
+        guard.remove(engine.id);
+    }
+
+    if let Err(err) = result {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let _ = app.emit(
+            "engine-download-failed",
+            serde_json::json!({ "engineId": engine.id, "error": err }),
+        );
+        return Err(err);
+    }
+
+    // Verify sizes before moving into place.
+    let model_len = std::fs::metadata(&model_tmp).map_err(|e| e.to_string())?.len();
+    let config_len = std::fs::metadata(&config_tmp).map_err(|e| e.to_string())?.len();
+    if model_len == 0 || config_len == 0 {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        return Err("downloaded file is empty".into());
+    }
+
+    std::fs::create_dir_all(&final_dir).map_err(|e| format!("create engine dir: {e}"))?;
+    for (src, name) in [(&model_tmp, model_name), (&config_tmp, config_name)] {
+        let dest = final_dir.join(name);
+        let _ = std::fs::remove_file(&dest);
+        std::fs::rename(src, &dest)
+            .or_else(|_| std::fs::copy(src, &dest).map(|_| ()))
+            .map_err(|e| format!("move {}: {e}", dest.display()))?;
+    }
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    let manifest = store::manifest_for(engine);
+    manifest.write(&final_dir)?;
+
+    // Validate the config parses before registering the engine.
+    crate::engine::manifest::PiperConfig::read(&manifest.config_path(&final_dir))?;
+
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let has_default: i64 = conn
+        .query_row("SELECT COUNT(*) FROM engines WHERE is_default = 1", [], |r| r.get(0))
+        .unwrap_or(0);
+    store::upsert_engine_rows(&conn, &manifest, &final_dir, has_default == 0)?;
+    if has_default == 0 {
+        let _ = conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('default_engine', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [&manifest.id],
+        );
+    }
+    drop(conn);
+
+    let _ = app.emit("engine-installed", &manifest.id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn download_engine(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    downloads: State<'_, DownloadState>,
+    engine_id: String,
+) -> CmdResult<()> {
+    let engine = catalog::find(&engine_id)
+        .ok_or_else(|| format!("unknown engine: {engine_id}"))?;
+    download_engine_inner(&app, engine, &db, &downloads).await
+}
+
+#[tauri::command]
+pub async fn cancel_download(downloads: State<'_, DownloadState>, engine_id: String) -> CmdResult<()> {
+    let guard = downloads.0.lock().map_err(|e| e.to_string())?;
+    if let Some(flag) = guard.get(&engine_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_engine(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    loader: State<'_, EngineLoader>,
+    engine_id: String,
+) -> CmdResult<()> {
+    let data_dir = app_data(&app)?;
+    let dir = store::engine_dir(&data_dir, &engine_id);
+    if let Ok(mut guard) = loader.current.lock() {
+        *guard = None;
+    }
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("delete {}: {e}", dir.display()))?;
+    }
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    store::delete_engine_rows(&conn, &engine_id)?;
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM engines WHERE is_default = 1", [], |r| r.get(0))
+        .unwrap_or(0);
+    if remaining == 0 {
+        let next: Option<String> = conn
+            .query_row("SELECT id FROM engines LIMIT 1", [], |r| r.get(0))
+            .ok();
+        if let Some(next) = next {
+            conn.execute("UPDATE engines SET is_default = 1 WHERE id = ?1", [&next])
+                .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('default_engine', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [&next],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute("DELETE FROM settings WHERE key = 'default_engine'", [])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_default_engine(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    engine_id: String,
+) -> CmdResult<()> {
+    let data_dir = app_data(&app)?;
+    if !store::is_installed(&data_dir, &engine_id) {
+        return Err(format!("engine not installed: {engine_id}"));
+    }
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("UPDATE engines SET is_default = 0", [])
+        .map_err(|e| e.to_string())?;
+    conn.execute("UPDATE engines SET is_default = 1 WHERE id = ?1", [&engine_id])
+        .map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('default_engine', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [&engine_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_setup_state(db: State<'_, Db>) -> CmdResult<SetupState> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let setting: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = 'setup_done'", [], |r| r.get(0))
+        .ok();
+    let engine_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM engines", [], |r| r.get(0))
+        .unwrap_or(0);
+    Ok(SetupState {
+        setup_done: setting.as_deref() == Some("true"),
+        has_engine: engine_count > 0,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupState {
+    pub setup_done: bool,
+    pub has_engine: bool,
+}
+
+#[tauri::command]
+pub async fn set_setup_done(db: State<'_, Db>, done: bool) -> CmdResult<()> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('setup_done', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [if done { "true" } else { "false" }],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Synthesis
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentDone {
+    pub segment_id: String,
+    pub chapter_id: String,
+    pub idx: i64,
+    pub status: String,
+    pub audio_path: Option<String>,
+    /// Absolute filesystem path of the WAV, for `convertFileSrc` in the UI.
+    pub audio_file: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub engine_id: Option<String>,
+    pub voice_id: Option<String>,
+    pub error_msg: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SegmentRow {
+    id: String,
+    chapter_id: String,
+    idx: i64,
+    text: String,
+    engine_id: Option<String>,
+    voice_id: Option<String>,
+    speed: f64,
+}
+
+fn load_segment(conn: &Connection, segment_id: &str) -> CmdResult<SegmentRow> {
+    conn.query_row(
+        "SELECT id, chapter_id, idx, text, engine_id, voice_id, speed FROM segments WHERE id = ?1",
+        [segment_id],
+        |r| {
+            Ok(SegmentRow {
+                id: r.get(0)?,
+                chapter_id: r.get(1)?,
+                idx: r.get(2)?,
+                text: r.get(3)?,
+                engine_id: r.get(4)?,
+                voice_id: r.get(5)?,
+                speed: r.get(6)?,
+            })
+        },
+    )
+    .map_err(|e| format!("segment {segment_id}: {e}"))
+}
+
+fn pick_voice(manifest: &EngineManifest, voice_id: Option<&str>) -> String {
+    if let Some(v) = voice_id {
+        if manifest.voices.iter().any(|voice| voice.id == v) {
+            return v.to_string();
+        }
+    }
+    manifest
+        .voices
+        .first()
+        .map(|v| v.id.clone())
+        .unwrap_or_else(|| "speaker_0".into())
+}
+
+#[tauri::command]
+pub async fn synth_segment(
+    app: tauri::AppHandle,
+    loader: State<'_, EngineLoader>,
+    segment_id: String,
+) -> CmdResult<SegmentDone> {
+    let data_dir = app_data(&app)?;
+    let conn = open_worker_db(&app)?;
+    let segment = load_segment(&conn, &segment_id)?;
+
+    let engine_id = match segment.engine_id.clone() {
+        Some(id) => id,
+        None => default_engine_id(&conn)?
+            .ok_or_else(|| "no TTS engine installed".to_string())?,
+    };
+
+    let engine_dir = store::engine_dir(&data_dir, &engine_id);
+    let result = (|| -> CmdResult<(u64, u32, String, String)> {
+        let manifest = EngineManifest::read(&engine_dir)
+            .map_err(|e| format!("engine {engine_id}: {e}"))?;
+        let voice_id = pick_voice(&manifest, segment.voice_id.as_deref());
+
+        let rel_path = format!("audio/{}/{}.wav", segment.chapter_id, segment.idx);
+        let out_path = data_dir.join(&rel_path);
+        let request = SynthRequest {
+            text: segment.text.clone(),
+            voice_id: voice_id.clone(),
+            speed: segment.speed as f32,
+            out_path,
+        };
+        // Load outside the inference lock, then synthesize while holding only
+        // the loaded-engine lock so concurrent calls serialize cleanly.
+        loader.ensure_loaded(&manifest, &engine_dir).map_err(|e| e.to_string())?;
+        let synth = loader
+            .with_loaded(|engine| engine.synth(request.clone()))
+            .map_err(|e| e.to_string())?;
+        Ok((synth.duration_ms, synth.sample_rate, rel_path, voice_id))
+    })();
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let done = match result {
+        Ok((duration_ms, _sample_rate, rel_path, voice_id)) => {
+            conn.execute(
+                "UPDATE segments SET status = 'done', audio_path = ?1, duration_ms = ?2,
+                        engine_id = ?3, voice_id = ?4, error_msg = NULL, updated_at = ?5
+                 WHERE id = ?6",
+                rusqlite::params![rel_path, duration_ms as i64, engine_id, voice_id, now, segment.id],
+            )
+            .map_err(|e| e.to_string())?;
+            let audio_file = data_dir.join(&rel_path).to_string_lossy().to_string();
+            SegmentDone {
+                segment_id: segment.id.clone(),
+                chapter_id: segment.chapter_id.clone(),
+                idx: segment.idx,
+                status: "done".into(),
+                audio_path: Some(rel_path),
+                audio_file: Some(audio_file),
+                duration_ms: Some(duration_ms as i64),
+                engine_id: Some(engine_id),
+                voice_id: Some(voice_id),
+                error_msg: None,
+            }
+        }
+        Err(err) => {
+            conn.execute(
+                "UPDATE segments SET status = 'error', error_msg = ?1, updated_at = ?2 WHERE id = ?3",
+                rusqlite::params![err, now, segment.id],
+            )
+            .map_err(|e| e.to_string())?;
+            SegmentDone {
+                segment_id: segment.id.clone(),
+                chapter_id: segment.chapter_id.clone(),
+                idx: segment.idx,
+                status: "error".into(),
+                audio_path: None,
+                audio_file: None,
+                duration_ms: None,
+                engine_id: Some(engine_id),
+                voice_id: segment.voice_id.clone(),
+                error_msg: Some(err),
+            }
+        }
+    };
+
+    let _ = app.emit("segment-done", &done);
+    Ok(done)
+}
+
+/// Marks a segment as generating/pending before synthesis starts so the UI
+/// can show progress even when a synth call is still running.
+#[tauri::command]
+pub async fn set_segment_status(
+    app: tauri::AppHandle,
+    segment_id: String,
+    status: String,
+) -> CmdResult<()> {
+    if !matches!(status.as_str(), "pending" | "queued" | "generating" | "skipped") {
+        return Err(format!("invalid status: {status}"));
+    }
+    let conn = open_worker_db(&app)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    conn.execute(
+        "UPDATE segments SET status = ?1, updated_at = ?2 WHERE id = ?3",
+        rusqlite::params![status, now, segment_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn read_segment_audio(app: tauri::AppHandle, segment_id: String) -> CmdResult<String> {
+    let data_dir = app_data(&app)?;
+    let conn = open_worker_db(&app)?;
+    let rel: Option<String> = conn
+        .query_row("SELECT audio_path FROM segments WHERE id = ?1", [&segment_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let rel = rel.ok_or_else(|| "segment has no audio".to_string())?;
+    let path = data_dir.join(&rel);
+    let bytes = std::fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// Absolute path of a segment's WAV (for `convertFileSrc` with the asset
+/// protocol).
+#[tauri::command]
+pub async fn segment_audio_path(app: tauri::AppHandle, segment_id: String) -> CmdResult<Option<String>> {
+    let data_dir = app_data(&app)?;
+    let conn = open_worker_db(&app)?;
+    let rel: Option<String> = conn
+        .query_row("SELECT audio_path FROM segments WHERE id = ?1", [&segment_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    Ok(rel.map(|rel| data_dir.join(rel).to_string_lossy().to_string()))
+}
+
+/// Settings helpers used by the setup flow and the views.
+#[tauri::command]
+pub async fn get_setting(db: State<'_, Db>, key: String) -> CmdResult<Option<String>> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    Ok(conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [&key], |r| r.get(0))
+        .ok())
+}
+
+#[tauri::command]
+pub async fn set_setting(db: State<'_, Db>, key: String, value: String) -> CmdResult<()> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![key, value],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}

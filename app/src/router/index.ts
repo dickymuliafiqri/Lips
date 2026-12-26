@@ -1,4 +1,6 @@
 import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
+import { call, isTauri } from '@/lib/tauri'
+import type { SetupState } from '@/lib/types'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -26,6 +28,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: 'Player', nav: true },
   },
   {
+    path: '/setup',
+    name: 'setup',
+    component: () => import('@/views/SetupView.vue'),
+    meta: { title: 'Setup' },
+  },
+  {
     path: '/models',
     name: 'models',
     component: () => import('@/views/ModelsView.vue'),
@@ -47,6 +55,21 @@ const router = createRouter({
 router.afterEach((to) => {
   const title = (to.meta.title as string | undefined) ?? 'Lips'
   document.title = `${title} · Lips`
+})
+
+// First-run redirect: no engine installed and setup not finished -> /setup.
+router.beforeEach(async (to) => {
+  if (!isTauri()) return true
+  if (to.name === 'setup') return true
+  try {
+    const state = await call<SetupState>('get_setup_state')
+    if (!state.setupDone && !state.hasEngine) {
+      return { name: 'setup' }
+    }
+  } catch {
+    /* if the backend is not ready yet, let navigation continue */
+  }
+  return true
 })
 
 export default router
