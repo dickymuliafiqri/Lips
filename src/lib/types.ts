@@ -56,6 +56,7 @@ export interface CatalogEntry {
   voices: CatalogVoice[]
   sampleRate: number
   approxSize: number
+  recommended: boolean
   description: string
   installed: boolean
 }

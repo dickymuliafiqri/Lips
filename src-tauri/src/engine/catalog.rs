@@ -32,6 +32,8 @@ pub struct CatalogEngine {
     pub extra_files: &'static [&'static str],
     /// Approximate download size in bytes (sum of all files, from the HF API).
     pub approx_size: u64,
+    /// Shown first and installed by default in setup: the safe pick for a new user.
+    pub recommended: bool,
     pub description: &'static str,
 }
 
@@ -148,6 +150,7 @@ pub const CATALOG: &[CatalogEngine] = &[
         extra_files: &[],
         // 63_221_984 + 6_141
         approx_size: 63_228_125,
+        recommended: false,
         description: "Indonesian news-reader voice, medium quality, 22 kHz.",
     },
     CatalogEngine {
@@ -163,6 +166,7 @@ pub const CATALOG: &[CatalogEngine] = &[
         extra_files: &[],
         // 63_201_294 + 4_885
         approx_size: 63_206_179,
+        recommended: false,
         description: "English US voice, medium quality, 22 kHz.",
     },
     CatalogEngine {
@@ -178,6 +182,7 @@ pub const CATALOG: &[CatalogEngine] = &[
         extra_files: &[],
         // 63_516_051 + 5_774
         approx_size: 63_521_825,
+        recommended: false,
         description: "Bilingual Indonesian-English voice with native code-switching, Apache-2.0.",
     },
     CatalogEngine {
@@ -193,6 +198,7 @@ pub const CATALOG: &[CatalogEngine] = &[
         extra_files: &[],
         // 63_516_051 + 5_774
         approx_size: 63_521_825,
+        recommended: false,
         description: "Bilingual Indonesian-English male voice, Apache-2.0, fast on CPU.",
     },
     CatalogEngine {
@@ -208,12 +214,18 @@ pub const CATALOG: &[CatalogEngine] = &[
         extra_files: SUPERTONIC_EXTRA_FILES,
         // 3_700_147 + 36_416_150 + 256_534_781 + 101_424_195 + 8_253 + 277_676 + 10 * ~291_000
         approx_size: 401_472_000,
+        recommended: true,
         description: "31 languages incl. Indonesian and English, 10 voices, OpenRAIL-M, 44.1 kHz.",
     },
 ];
 
 pub fn find(engine_id: &str) -> Option<&'static CatalogEngine> {
     CATALOG.iter().find(|e| e.id == engine_id)
+}
+
+/// The recommended engine (the first one flagged `recommended`).
+pub fn recommended() -> Option<&'static CatalogEngine> {
+    CATALOG.iter().find(|e| e.recommended)
 }
 
 #[cfg(test)]
@@ -244,6 +256,20 @@ mod tests {
     fn covers_indonesian_and_english() {
         assert!(CATALOG.iter().any(|e| e.languages.contains(&"id")));
         assert!(CATALOG.iter().any(|e| e.languages.contains(&"en")));
+    }
+
+    #[test]
+    fn supertonic_is_the_single_recommended_default() {
+        let picked: Vec<&CatalogEngine> = CATALOG.iter().filter(|e| e.recommended).collect();
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].id, "supertonic-3");
+        // It must cover every language the catalog offers.
+        let all_langs: std::collections::BTreeSet<&str> =
+            CATALOG.iter().flat_map(|e| e.languages.iter().copied()).collect();
+        for lang in all_langs {
+            assert!(picked[0].languages.contains(&lang), "missing {lang}");
+        }
+        assert_eq!(recommended().unwrap().id, "supertonic-3");
     }
 
     #[test]

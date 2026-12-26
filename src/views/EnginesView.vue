@@ -11,6 +11,7 @@ const engines = useEnginesStore()
 
 const selectedLang = ref<string>('all')
 const expanded = ref<Record<string, boolean>>({})
+const showOthers = ref(false)
 
 onMounted(async () => {
   await engines.loadAll()
@@ -30,14 +31,16 @@ const languageOptions = computed(() => {
   ]
 })
 
-const filteredCatalog = computed(() =>
-  engines
-    .catalogWithState()
-    .filter(
-      (engine) =>
-        selectedLang.value === 'all' || engine.languages.includes(selectedLang.value),
-    ),
+const matchesLanguage = (languages: string[]) =>
+  selectedLang.value === 'all' || languages.includes(selectedLang.value)
+
+const recommended = computed(() =>
+  engines.catalogWithState().filter((e) => e.recommended && matchesLanguage(e.languages)),
 )
+const others = computed(() =>
+  engines.catalogWithState().filter((e) => !e.recommended && matchesLanguage(e.languages)),
+)
+const filteredCatalog = computed(() => [...recommended.value, ...others.value])
 
 const installedCount = computed(() => engines.installed.length)
 
@@ -127,12 +130,13 @@ async function handleSetDefault(engineId: string) {
     </div>
 
     <ul v-else class="mt-5 flex flex-col gap-2.5">
-      <li v-for="engine in filteredCatalog" :key="engine.id" class="card px-4 py-3">
+      <li v-for="engine in recommended" :key="engine.id" class="card px-4 py-3">
         <!-- Row 1: name + status + actions -->
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
               <h2 class="truncate text-sm font-semibold">{{ engine.name }}</h2>
+              <span class="chip chip-accent">Recommended</span>
               <span v-if="installedInfo(engine.id)?.isDefault" class="chip chip-accent">
                 <Star :size="10" /> Default
               </span>
@@ -173,10 +177,7 @@ async function handleSetDefault(engineId: string) {
               </button>
             </template>
             <template v-else>
-              <button
-                class="btn-primary press !px-3 !py-1.5 !text-xs"
-                @click="handleDownload(engine.id)"
-              >
+              <button class="btn-primary press !px-3 !py-1.5 !text-xs" @click="handleDownload(engine.id)">
                 <Download :size="13" /> Install
               </button>
             </template>
@@ -239,6 +240,125 @@ async function handleSetDefault(engineId: string) {
         </div>
       </li>
     </ul>
+
+    <!-- Other engines: hidden behind a toggle -->
+    <div v-if="others.length > 0 && filteredCatalog.length > 0" class="mt-6">
+      <button
+        class="press flex items-center gap-1.5 text-xs font-semibold text-text-muted hover:text-text"
+        :aria-expanded="showOthers"
+        @click="showOthers = !showOthers"
+      >
+        <ChevronDown :size="14" :class="showOthers ? 'rotate-180 transition-transform' : 'transition-transform'" />
+        {{ showOthers ? 'Hide other engines' : `Show other engines (${others.length})` }}
+      </button>
+
+      <ul v-if="showOthers" class="mt-3 flex flex-col gap-2.5">
+        <li v-for="engine in others" :key="engine.id" class="card px-4 py-3">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="truncate text-sm font-semibold">{{ engine.name }}</h2>
+                <span v-if="installedInfo(engine.id)?.isDefault" class="chip chip-accent">
+                  <Star :size="10" /> Default
+                </span>
+                <span v-if="engine.installed" class="chip chip-success">Installed</span>
+                <span v-else-if="engine.downloading" class="chip chip-accent">
+                  {{ percent(engine.id) }}%
+                </span>
+              </div>
+              <p class="mt-0.5 truncate text-xs text-text-muted">{{ engine.description }}</p>
+            </div>
+
+            <div class="flex shrink-0 items-center gap-1.5">
+              <template v-if="engine.installed">
+                <button
+                  v-if="!installedInfo(engine.id)?.isDefault"
+                  class="press flex h-8 w-8 items-center justify-center rounded-full bg-surface-2 text-text-muted hover:text-text"
+                  title="Set as default"
+                  aria-label="Set as default"
+                  @click="handleSetDefault(engine.id)"
+                >
+                  <Star :size="14" />
+                </button>
+                <button
+                  class="press flex h-8 w-8 items-center justify-center rounded-full bg-danger/10 text-danger hover:bg-danger/20"
+                  title="Delete engine"
+                  aria-label="Delete engine"
+                  @click="handleDelete(engine.id)"
+                >
+                  <Trash2 :size="14" />
+                </button>
+              </template>
+              <template v-else-if="engine.downloading">
+                <button
+                  class="press flex h-8 items-center gap-1 rounded-full bg-surface-2 px-3 text-xs font-semibold text-text-muted hover:bg-danger/10 hover:text-danger"
+                  @click="engines.cancel(engine.id)"
+                >
+                  <X :size="13" /> Cancel
+                </button>
+              </template>
+              <template v-else>
+                <button class="btn-primary press !px-3 !py-1.5 !text-xs" @click="handleDownload(engine.id)">
+                  <Download :size="13" /> Install
+                </button>
+              </template>
+            </div>
+          </div>
+
+          <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
+            <span class="chip chip-muted uppercase">{{ engine.languages.join(' · ') }}</span>
+            <span class="chip chip-muted">{{ formatBytes(engine.approxSize) }}</span>
+            <span class="chip chip-muted">{{ engine.sampleRate / 1000 }} kHz</span>
+            <span class="chip chip-muted uppercase">{{ engine.family }}</span>
+            <button
+              v-if="engine.voices.length"
+              class="press flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-text-muted hover:bg-surface-2 hover:text-text"
+              :aria-expanded="!!expanded[engine.id]"
+              @click="toggleVoices(engine.id)"
+            >
+              <Languages :size="11" />
+              {{ engine.voices.length }} {{ engine.voices.length === 1 ? 'voice' : 'voices' }}
+              <ChevronDown :size="11" :class="expanded[engine.id] ? 'rotate-180 transition-transform' : 'transition-transform'" />
+            </button>
+          </div>
+
+          <div v-if="engine.downloading" class="mt-2">
+            <div class="h-1 overflow-hidden rounded-full bg-surface-2">
+              <div class="h-full rounded-full bg-marmalade transition-all" :style="{ width: `${percent(engine.id)}%` }" />
+            </div>
+            <div class="mt-1 flex justify-between text-[11px] text-text-muted">
+              <span class="flex items-center gap-1">
+                <Loader2 :size="10" class="animate-spin" />
+                {{ engine.downloading.file }}
+              </span>
+              <span class="tabular-nums">
+                {{ formatBytes(engine.downloading.downloaded) }} / {{ formatBytes(engine.downloading.total) }}
+              </span>
+            </div>
+          </div>
+
+          <div v-if="expanded[engine.id]" class="mt-2.5 flex flex-wrap gap-1.5 border-t border-border pt-2.5">
+            <div
+              v-for="voice in engine.voices"
+              :key="voice.id"
+              class="flex items-center gap-1.5 rounded-full bg-surface-2 px-2.5 py-1 text-[11px]"
+            >
+              <span class="font-medium">{{ voice.name }}</span>
+              <span class="text-text-muted">
+                {{ voice.language.toUpperCase() }}<template v-if="voice.gender"> · {{ voice.gender }}</template>
+              </span>
+              <button
+                class="flex h-5 w-5 items-center justify-center rounded-full bg-surface text-text-muted opacity-50"
+                disabled
+                title="Voice preview available after install"
+              >
+                <Play :size="10" />
+              </button>
+            </div>
+          </div>
+        </li>
+      </ul>
+    </div>
 
     <p class="mt-6 flex items-center gap-1.5 text-[11px] text-text-muted">
       <Check :size="12" /> Engines run fully on this device. Install adds the model files to app storage; models stay in the catalog after deletion so you can reinstall anytime.

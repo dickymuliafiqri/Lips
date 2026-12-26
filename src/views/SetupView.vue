@@ -21,8 +21,8 @@ onMounted(async () => {
 })
 
 const languageOptions = [
-  { code: 'id', label: 'Bahasa Indonesia', hint: 'Piper news_tts', icon: Languages },
-  { code: 'en', label: 'English', hint: 'Piper lessac', icon: Globe },
+  { code: 'id', label: 'Bahasa Indonesia', hint: 'Supertonic 3 voice', icon: Languages },
+  { code: 'en', label: 'English', hint: 'Supertonic 3 voice', icon: Globe },
 ]
 
 function toggleLanguage(code: string) {
@@ -34,8 +34,11 @@ function toggleLanguage(code: string) {
   }
 }
 
+/** The recommended engine (Supertonic) covers every language the app speaks. */
 const recommended = computed<CatalogEntry[]>(() =>
-  engines.catalog.filter((e) => e.languages.some((l) => selectedLanguages.value.includes(l))),
+  engines.catalog.filter(
+    (e) => e.recommended && e.languages.some((l) => selectedLanguages.value.includes(l)),
+  ),
 )
 
 const downloadingCount = computed(() => Object.keys(engines.downloads).length)

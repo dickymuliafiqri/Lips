@@ -42,6 +42,7 @@ pub struct CatalogEntry {
     pub voices: Vec<catalog::CatalogVoice>,
     pub sample_rate: u32,
     pub approx_size: u64,
+    pub recommended: bool,
     pub description: &'static str,
     pub installed: bool,
 }
@@ -109,6 +110,7 @@ pub async fn list_catalog(app: tauri::AppHandle) -> CmdResult<Vec<CatalogEntry>>
             voices: engine.voices.to_vec(),
             sample_rate: engine.sample_rate,
             approx_size: engine.approx_size,
+            recommended: engine.recommended,
             description: engine.description,
             installed: store::is_installed(&data_dir, engine.id),
         })
