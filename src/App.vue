@@ -1,12 +1,32 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { BookOpen, Disc3, FolderDown, Settings } from 'lucide-vue-next'
 import MiniPlayer from '@/components/player/MiniPlayer.vue'
 import PlaybackPersistence from '@/components/player/PlaybackPersistence.vue'
+import { usePlayerStore } from '@/stores/player'
+import { isNativePlayerAvailable } from '@/lib/nativePlayer'
+import { loadSpots } from '@/lib/spots'
 
 const route = useRoute()
 const router = useRouter()
+
+onMounted(() => {
+  void loadSpots()
+  const player = usePlayerStore()
+  // The native bridge is injected by MainActivity shortly after start;
+  // poll briefly until it appears, then switch playback to the native backend.
+  let attempts = 0
+  const timer = window.setInterval(() => {
+    attempts += 1
+    if (isNativePlayerAvailable()) {
+      player.setNativeMode(true)
+      window.clearInterval(timer)
+    } else if (attempts >= 60) {
+      window.clearInterval(timer)
+    }
+  }, 200)
+})
 
 const navItems = [
   { name: 'library', label: 'Library', to: '/', icon: BookOpen },

@@ -3,7 +3,7 @@ pub mod engine;
 pub mod engine_commands;
 pub mod export_commands;
 
-use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4};
+use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V6};
 use engine::EngineLoader;
 use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
@@ -42,6 +42,12 @@ fn sql_migrations() -> Vec<Migration> {
             sql: crate::commands::SCHEMA_V5,
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 6,
+            description: "chapter playback spots",
+            sql: SCHEMA_V6,
+            kind: MigrationKind::Up,
+        },
     ]
 }
 
@@ -67,10 +73,10 @@ pub fn run() {
             app.asset_protocol_scope()
                 .allow_directory(&data_dir, true)
                 .map_err(|e| format!("asset scope: {e}"))?;
-            app.manage(Db(std::sync::Mutex::new(conn)));
+            app.manage(Db(std::sync::Arc::new(std::sync::Mutex::new(conn))));
             app.manage(commands::GenerationGate::default());
-            app.manage(EngineLoader::new(engine::EngineRegistry::builtin()));
-            app.manage(engine_commands::DownloadState::default());
+            app.manage(std::sync::Arc::new(EngineLoader::new(engine::EngineRegistry::builtin())));
+            app.manage(std::sync::Arc::new(engine_commands::DownloadState::default()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -90,6 +96,9 @@ pub fn run() {
             commands::create_segment,
             commands::update_segment,
             commands::delete_segment,
+            commands::get_chapter_spots,
+            commands::save_chapter_spot,
+            commands::clear_chapter_spot,
             commands::list_volumes,
             commands::get_volume,
             commands::create_volume,
@@ -111,6 +120,7 @@ pub fn run() {
             engine_commands::get_settings,
             engine_commands::set_setting,
             engine_commands::generate_chapter,
+            engine_commands::get_generation_status,
             engine_commands::stop_generation,
             engine_commands::skip_segment,
             engine_commands::update_segment_options,

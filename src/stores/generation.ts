@@ -3,6 +3,11 @@ import { ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { call, isTauri } from '@/lib/tauri'
 import { usePlayerStore } from '@/stores/player'
+import {
+  nativeSetGenerationChapter,
+  nativeStartKeepAlive,
+  nativeStopKeepAlive,
+} from '@/lib/nativePlayer'
 import type { Segment, SegmentDone, SegmentEffort } from '@/lib/types'
 
 interface JobProgress {
@@ -41,6 +46,71 @@ export const useGenerationStore = defineStore('generation', () => {
   let unlistenProgress: UnlistenFn | null = null
   let unlistenJob: UnlistenFn | null = null
   let unlistenDone: UnlistenFn | null = null
+  let pollTimer: number | null = null
+
+  function stopPoll() {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer)
+      pollTimer = null
+    }
+  }
+
+  /** Merges fresh rows into the live segment objects (keeps view references). */
+  function mergeSegments(fresh: Segment[]) {
+    const byId = new Map(fresh.map((s) => [s.id, s]))
+    for (let i = segments.value.length - 1; i >= 0; i--) {
+      const current = segments.value[i]!
+      const next = byId.get(current.id)
+      if (!next) segments.value.splice(i, 1)
+      else Object.assign(current, next)
+    }
+    for (const seg of fresh) {
+      if (!segments.value.some((s) => s.id === seg.id)) segments.value.push(seg)
+    }
+    segments.value.sort((a, b) => a.idx - b.idx)
+  }
+
+  async function reloadSegments() {
+    if (!chapterId.value) return
+    try {
+      const fresh = await call<Segment[]>('list_segments', { chapterId: chapterId.value })
+      mergeSegments(fresh)
+      done.value = segments.value.filter((s) => s.status === 'done').length
+      total.value = segments.value.length
+    } catch {
+      /* keep current rows */
+    }
+  }
+
+  /**
+   * While a detached job runs, poll its status. This is also the resync
+   * path after the webview was paused and progress events were missed.
+   */
+  function watchJob() {
+    stopPoll()
+    pollTimer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const status = await call<{ running: boolean; done: number; total: number }>(
+            'get_generation_status',
+            { chapterId: chapterId.value },
+          )
+          done.value = status.done
+          total.value = status.total
+          if (!status.running) {
+            stopPoll()
+            running.value = false
+            currentSegmentId.value = null
+            nativeSetGenerationChapter('')
+            if (!player.playing) nativeStopKeepAlive()
+            await reloadSegments()
+          }
+        } catch {
+          /* backend busy: keep polling */
+        }
+      })()
+    }, 3000)
+  }
 
   const progress = () => (total.value > 0 ? Math.round((done.value / total.value) * 100) : 0)
 
@@ -86,7 +156,11 @@ export const useGenerationStore = defineStore('generation', () => {
     unlistenJob = await listen<{ chapterId: string; error?: string }>('chapter-job-done', (event) => {
       running.value = false
       currentSegmentId.value = null
+      stopPoll()
+      nativeSetGenerationChapter('')
+      if (!player.playing) nativeStopKeepAlive()
       if (event.payload.error) lastError.value = event.payload.error
+      void reloadSegments()
     })
     unlistenDone = await listen<SegmentDone>('segment-done', (event) => {
       applyDone(event.payload)
@@ -97,6 +171,7 @@ export const useGenerationStore = defineStore('generation', () => {
     unlistenProgress?.()
     unlistenJob?.()
     unlistenDone?.()
+    stopPoll()
     unlistenProgress = null
     unlistenJob = null
     unlistenDone = null
@@ -106,7 +181,9 @@ export const useGenerationStore = defineStore('generation', () => {
     segments.value = next
   }
 
-  /** Starts (or resumes) generation for the whole chapter. */
+  /** Starts (or resumes) generation for the whole chapter. The backend job
+   *  is detached: this call returns as soon as the job is spawned, and
+   *  progress arrives via events plus status polling. */
   async function start(chapter: string, list: Segment[]) {
     if (running.value) return
     await attachListeners()
@@ -117,19 +194,20 @@ export const useGenerationStore = defineStore('generation', () => {
     done.value = list.filter((s) => s.status === 'done').length
     total.value = list.length
 
+    nativeStartKeepAlive('Generating audiobook…')
+    nativeSetGenerationChapter(chapter)
     try {
-      const results = await call<SegmentDone[]>('generate_chapter', {
+      await call<string>('generate_chapter', {
         chapterId: chapter,
         engineId: generationEngineId.value || null,
         effort: generationEffort.value || null,
       })
-      results.forEach(applyDone)
+      watchJob()
     } catch (e) {
-      lastError.value = String(e)
-    } finally {
       running.value = false
-      currentSegmentId.value = null
-      done.value = segments.value.filter((s) => s.status === 'done').length
+      lastError.value = String(e)
+      nativeSetGenerationChapter('')
+      if (!player.playing) nativeStopKeepAlive()
     }
   }
 
@@ -156,6 +234,8 @@ export const useGenerationStore = defineStore('generation', () => {
     }
     running.value = true
     currentSegmentId.value = segmentId
+    nativeStartKeepAlive('Generating paragraph…')
+    if (seg) nativeSetGenerationChapter(seg.chapterId)
     try {
       const result = await call<SegmentDone>('synth_segment', { segmentId })
       applyDone(result)
@@ -171,6 +251,8 @@ export const useGenerationStore = defineStore('generation', () => {
     } finally {
       running.value = false
       currentSegmentId.value = null
+      nativeSetGenerationChapter('')
+      if (!player.playing) nativeStopKeepAlive()
     }
   }
 

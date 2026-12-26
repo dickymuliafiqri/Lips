@@ -70,6 +70,45 @@ jobs:
       - name: Initialize Android project
         run: pnpm tauri android init --ci
 
+      - name: Install native playback bridge
+        shell: bash
+        run: |
+          cp native/android/*.kt src-tauri/gen/android/app/src/main/java/com/lips/audiobook/
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          src = manifest.read_text()
+          perms = [
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.WAKE_LOCK",
+          ]
+          lines = []
+          for perm in perms:
+              if perm not in src:
+                  lines.append(f'    <uses-permission android:name="{perm}" />')
+          if lines:
+              anchor = '<uses-permission android:name="android.permission.INTERNET" />'
+              idx = src.find(anchor)
+              if idx >= 0:
+                  end = idx + len(anchor)
+                  src = src[:end] + "\n" + "\n".join(lines) + src[end:]
+              else:
+                  src = src.replace("<application", "\n".join(lines) + "\n    <application", 1)
+          if "LipsMediaService" not in src:
+              service = '''        <service
+              android:name=".LipsMediaService"
+              android:exported="false"
+              android:foregroundServiceType="mediaPlayback" />
+              '''
+              src = src.replace("</application>", service + "</application>", 1)
+          manifest.write_text(src)
+          print("manifest patched")
+          PY
+          grep -n "LipsMediaService\|FOREGROUND_SERVICE" src-tauri/gen/android/app/src/main/AndroidManifest.xml
+          ls src-tauri/gen/android/app/src/main/java/com/lips/audiobook/
+
       - name: Configure Android signing
         shell: bash
         env:

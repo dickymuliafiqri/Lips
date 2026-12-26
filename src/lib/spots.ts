@@ -1,48 +1,85 @@
 /**
- * Last played paragraph per chapter, so each chapter remembers its own spot.
- * Stored in localStorage (survives closing the app), keyed by chapter id.
+ * Last played paragraph per chapter. The database (`chapter_spots`) is the
+ * source of truth (the native player service writes it too); this module
+ * keeps an in-memory cache so views can read spots synchronously during
+ * render and mirrors every change back to the DB.
  */
+import { call, isTauri } from '@/lib/tauri'
 
 export interface ChapterSpot {
-  segmentId: string
+  chapterId: string
+  segmentId: string | null
   idx: number
   positionMs: number
+  speed: number
   updatedAt: number
 }
 
-const SPOTS_KEY = 'lips.chapter-spots'
+let cache: Record<string, ChapterSpot> = {}
+let loaded = false
 
-export function readSpots(): Record<string, ChapterSpot> {
+function readLocal(): Record<string, ChapterSpot> {
   try {
-    return JSON.parse(localStorage.getItem(SPOTS_KEY) ?? '{}') as Record<string, ChapterSpot>
+    return JSON.parse(localStorage.getItem('lips.chapter-spots') ?? '{}') as Record<string, ChapterSpot>
   } catch {
     return {}
   }
 }
 
-export function writeSpots(spots: Record<string, ChapterSpot>) {
+function writeLocal(spots: Record<string, ChapterSpot>) {
   try {
-    localStorage.setItem(SPOTS_KEY, JSON.stringify(spots))
+    localStorage.setItem('lips.chapter-spots', JSON.stringify(spots))
   } catch {
     /* storage full: not fatal */
   }
 }
 
-export function saveSpot(chapterId: string, spot: ChapterSpot) {
-  const spots = readSpots()
-  spots[chapterId] = spot
-  writeSpots(spots)
+/** Loads spots from the DB into the cache (call once at startup / chapter load). */
+export async function loadSpots(): Promise<Record<string, ChapterSpot>> {
+  cache = readLocal()
+  if (isTauri()) {
+    try {
+      const rows = await call<ChapterSpot[]>('get_chapter_spots')
+      for (const row of rows) cache[row.chapterId] = row
+      writeLocal(cache)
+    } catch {
+      /* keep the local copy */
+    }
+  }
+  loaded = true
+  return cache
+}
+
+export function spotsLoaded(): boolean {
+  return loaded
+}
+
+function persist(spot: ChapterSpot) {
+  if (!isTauri()) return
+  void call<void>('save_chapter_spot', { spot }).catch(() => {})
+}
+
+export function saveSpot(
+  chapterId: string,
+  spot: Omit<ChapterSpot, 'chapterId' | 'speed'> & { chapterId?: string; speed?: number },
+) {
+  const full: ChapterSpot = { ...spot, chapterId, speed: spot.speed ?? 1 }
+  cache[chapterId] = full
+  writeLocal(cache)
+  persist(full)
 }
 
 export function loadSpot(chapterId: string): ChapterSpot | null {
-  return readSpots()[chapterId] ?? null
+  return cache[chapterId] ?? null
 }
 
 export function clearSpot(chapterId: string) {
-  const spots = readSpots()
-  if (spots[chapterId]) {
-    delete spots[chapterId]
-    writeSpots(spots)
+  if (cache[chapterId]) {
+    delete cache[chapterId]
+    writeLocal(cache)
+  }
+  if (isTauri()) {
+    void call<void>('clear_chapter_spot', { chapterId }).catch(() => {})
   }
 }
 

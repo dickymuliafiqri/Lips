@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { call, isTauri } from '@/lib/tauri'
+import { nativeStartKeepAlive, nativeStopKeepAlive } from '@/lib/nativePlayer'
 import type {
   CatalogEntry,
   DownloadProgress,
@@ -60,11 +61,15 @@ export const useEnginesStore = defineStore('engines', () => {
   async function download(engineId: string) {
     if (downloads.value[engineId]) return
     downloads.value[engineId] = { engineId, file: 'model', downloaded: 0, total: 0 }
+    nativeStartKeepAlive('Downloading voice…')
     try {
-      await call<void>('download_engine', { engineId })
-      await Promise.all([loadCatalog(), loadInstalled()])
-    } finally {
+      // Detached on the backend: returns as soon as the download spawns.
+      // Completion arrives via `engine-installed` / `engine-download-failed`.
+      await call<string>('download_engine', { engineId })
+    } catch (e) {
       delete downloads.value[engineId]
+      nativeStopKeepAlive()
+      throw e
     }
   }
 
@@ -93,11 +98,16 @@ export const useEnginesStore = defineStore('engines', () => {
       listen<DownloadProgress>('engine-download-progress', (event) => {
         downloads.value[event.payload.engineId] = event.payload
       }),
-      listen<unknown>('engine-download-failed', () => {
-        downloads.value = {}
+      listen<unknown>('engine-download-failed', (event) => {
+        const payload = event.payload as { engineId?: string } | null
+        if (payload?.engineId) delete downloads.value[payload.engineId]
+        else downloads.value = {}
+        nativeStopKeepAlive()
       }),
-      listen<string>('engine-installed', () => {
-        void loadInstalled()
+      listen<string>('engine-installed', (event) => {
+        delete downloads.value[event.payload]
+        nativeStopKeepAlive()
+        void Promise.all([loadCatalog(), loadInstalled()])
       }),
     ])
   }

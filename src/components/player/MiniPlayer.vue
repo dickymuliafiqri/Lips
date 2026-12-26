@@ -1,13 +1,66 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Gauge, Pause, Play, SkipBack, SkipForward, X } from 'lucide-vue-next'
 import { truncate } from '@/lib/text'
 import { formatDuration } from '@/lib/format'
 import { usePlayerStore } from '@/stores/player'
 import { useAudioPlayer } from '@/composables/useAudioQueue'
+import { nativeGetState } from '@/lib/nativePlayer'
+import { saveSpot } from '@/lib/spots'
 
 const player = usePlayerStore()
 const { bind, onTimeUpdate, onLoadedMetadata, onEnded } = useAudioPlayer()
+
+/* Native backend: poll authoritative state while visible; the native
+ * service advances tracks by itself while the webview is paused. */
+let nativeTimer: number | null = null
+let lastSpotSavedAt = 0
+let lastSpotSegmentId: string | null = null
+
+function syncNative() {
+  if (!player.nativeMode) return
+  const state = nativeGetState()
+  if (state) player.syncFromNative(state)
+  // Persist the spot from the same poll that drives the UI, throttled: the
+  // native service also writes spots every few seconds.
+  const track = player.current
+  const now = Date.now()
+  if (
+    track &&
+    (track.segmentId !== lastSpotSegmentId || !player.playing || now - lastSpotSavedAt >= 2000)
+  ) {
+    lastSpotSavedAt = now
+    lastSpotSegmentId = track.segmentId
+    saveSpot(track.chapterId, {
+      segmentId: track.segmentId,
+      idx: track.idx,
+      positionMs: Math.round(player.currentTime * 1000),
+      speed: player.speed,
+      updatedAt: now,
+    })
+  }
+}
+
+function onVisibility() {
+  if (document.visibilityState === 'visible') syncNative()
+}
+
+onMounted(() => {
+  nativeTimer = window.setInterval(syncNative, 500)
+  document.addEventListener('visibilitychange', onVisibility)
+})
+
+onBeforeUnmount(() => {
+  if (nativeTimer) window.clearInterval(nativeTimer)
+  document.removeEventListener('visibilitychange', onVisibility)
+})
+
+watch(
+  () => player.nativeMode,
+  (isNative) => {
+    if (isNative) syncNative()
+  },
+)
 
 const MIN_SPEED = 0.5
 const MAX_SPEED = 2.5
@@ -70,6 +123,7 @@ function endDrag() {
 <template>
   <div v-if="player.current" class="border-t border-border bg-surface">
     <audio
+      v-if="!player.nativeMode"
       :ref="(el) => bind(el as HTMLAudioElement | null)"
       data-mini-player
       preload="auto"

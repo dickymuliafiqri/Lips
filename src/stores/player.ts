@@ -1,5 +1,17 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import {
+  isNativePlayerAvailable,
+  nativeAppendTrack,
+  nativePause,
+  nativePlayAt,
+  nativeSeekTo,
+  nativeSetQueue,
+  nativeSetSpeed,
+  nativeStopKeepAlive,
+  type NativePlayerState,
+  type NativeTrack,
+} from '@/lib/nativePlayer'
 import type { Segment } from '@/lib/types'
 
 export interface PlayerTrack {
@@ -33,6 +45,36 @@ export const usePlayerStore = defineStore('player', () => {
    * paragraph then resumes playback automatically instead of stopping.
    */
   const endedWaitingForNext = ref(false)
+  /**
+   * True on Android when the native MediaPlayer bridge is present. Playback
+   * then runs in the native service (survives WebView pause / screen off);
+   * on desktop the WebView <audio> element remains the backend.
+   */
+  const nativeMode = ref(false)
+
+  function native(): boolean {
+    return nativeMode.value && isNativePlayerAvailable()
+  }
+
+  function setNativeMode(value: boolean) {
+    nativeMode.value = value
+  }
+
+  function toNativeTrack(t: PlayerTrack): NativeTrack {
+    return {
+      segmentId: t.segmentId,
+      chapterId: t.chapterId,
+      idx: t.idx,
+      text: t.text,
+      audioFile: t.audioFile,
+      durationMs: t.durationMs,
+      updatedAt: t.updatedAt,
+    }
+  }
+
+  function mirrorQueueToNative(autoplay = false) {
+    nativeSetQueue(queue.value.map(toNativeTrack), index.value, autoplay)
+  }
 
   const current = computed<PlayerTrack | null>(() => queue.value[index.value] ?? null)
   const chapterId = computed(() => current.value?.chapterId ?? null)
@@ -47,6 +89,7 @@ export const usePlayerStore = defineStore('player', () => {
     endedWaitingForNext.value = false
     queue.value = tracks
     index.value = tracks.length > 0 ? Math.min(startAt, tracks.length - 1) : -1
+    if (native()) mirrorQueueToNative(false)
   }
 
   function fromSegments(segments: Segment[], audioFiles: Record<string, string>, startAt = 0) {
@@ -73,6 +116,7 @@ export const usePlayerStore = defineStore('player', () => {
     const existing = queue.value.findIndex((t) => t.segmentId === track.segmentId)
     if (existing >= 0) {
       queue.value[existing] = { ...track }
+      if (native()) mirrorQueueToNative(playing.value)
       return
     }
     // Fast path: generated tracks come in ascending idx order, append without
@@ -83,6 +127,7 @@ export const usePlayerStore = defineStore('player', () => {
     } else {
       queue.value = [...queue.value, track].sort((a, b) => a.idx - b.idx)
     }
+    if (native()) nativeAppendTrack(toNativeTrack(track))
     // Playback was waiting at the end of the queue for this chapter: continue
     // with the freshly generated paragraph instead of staying stopped.
     if (endedWaitingForNext.value && current.value && track.chapterId === current.value.chapterId) {
@@ -107,6 +152,7 @@ export const usePlayerStore = defineStore('player', () => {
     duration.value = 0
     pendingSeek.value = null
     playing.value = true
+    if (native()) nativePlayAt(nextIndex)
   }
 
   /** Starts playing a track at an optional position (seconds). */
@@ -122,6 +168,11 @@ export const usePlayerStore = defineStore('player', () => {
     currentTime.value = seconds
     pendingSeek.value = seconds
     playing.value = true
+    if (native()) {
+      mirrorQueueToNative(false)
+      nativePlayAt(index.value)
+      nativeSeekTo(Math.round(seconds * 1000))
+    }
   }
 
   function consumePendingSeek(): number | null {
@@ -139,13 +190,16 @@ export const usePlayerStore = defineStore('player', () => {
         return
       }
     }
-    if (current.value) playing.value = true
-    else if (queue.value.length > 0) playAt(0)
+    if (current.value) {
+      playing.value = true
+      if (native()) nativePlayAt(index.value)
+    } else if (queue.value.length > 0) playAt(0)
   }
 
   function pause() {
     endedWaitingForNext.value = false
     playing.value = false
+    if (native()) nativePause()
   }
 
   function toggle() {
@@ -162,15 +216,16 @@ export const usePlayerStore = defineStore('player', () => {
     else if (current.value) {
       currentTime.value = 0
       playing.value = true
+      if (native()) {
+        nativeSeekTo(0)
+        nativePlayAt(index.value)
+      }
     }
   }
 
-  /**
-   * Called by <audio> on ended: advance to the next done segment. When the
-   * queue is exhausted, remember that we were playing so a paragraph that
-   * finishes generating a moment later continues automatically.
-   */
+  /** Called by <audio> on ended (web backend only; native advances itself). */
   function handleEnded() {
+    if (native()) return
     if (hasNext.value) playAt(index.value + 1)
     else {
       playing.value = false
@@ -178,8 +233,21 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
+  /** Syncs the store from the native player's authoritative state. */
+  function syncFromNative(state: NativePlayerState) {
+    if (!state.trackId) return
+    const at = queue.value.findIndex((t) => t.segmentId === state.trackId)
+    if (at >= 0) index.value = at
+    currentTime.value = state.positionMs / 1000
+    duration.value = state.durationMs / 1000
+    playing.value = state.isPlaying
+    speed.value = state.speed || 1
+    if (state.isPlaying) endedWaitingForNext.value = false
+  }
+
   function setSpeed(value: number) {
     speed.value = Math.min(2.5, Math.max(0.5, value))
+    if (native()) nativeSetSpeed(speed.value)
   }
 
   function clear() {
@@ -189,6 +257,10 @@ export const usePlayerStore = defineStore('player', () => {
     playing.value = false
     currentTime.value = 0
     duration.value = 0
+    if (native()) {
+      nativeSetQueue([], -1, false)
+      nativeStopKeepAlive()
+    }
   }
 
   return {
@@ -201,6 +273,9 @@ export const usePlayerStore = defineStore('player', () => {
     current,
     chapterId,
     endedWaitingForNext,
+    nativeMode,
+    setNativeMode,
+    syncFromNative,
     hasNext,
     hasPrev,
     progressPercent,

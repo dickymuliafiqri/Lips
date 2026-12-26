@@ -1,14 +1,31 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
-import { Moon, Sun, Monitor, Gauge, Timer, PlayCircle, FileDown, RotateCcw } from 'lucide-vue-next'
+import { onMounted, ref } from 'vue'
+import { Moon, Sun, Monitor, Gauge, Timer, PlayCircle, FileDown, RotateCcw, BatteryCharging, Bell } from 'lucide-vue-next'
 import { useTheme } from '@/composables/useTheme'
 import { loadReadingSettings, useReadingSettings } from '@/composables/useSettings'
+import {
+  isNativePlayerAvailable,
+  nativeOpenAppSettings,
+  nativeOpenBatterySettings,
+  nativeOpenNotificationSettings,
+} from '@/lib/nativePlayer'
 
 const theme = useTheme()
 const reading = useReadingSettings()
+const nativeAvailable = ref(false)
 
 onMounted(() => {
   void loadReadingSettings()
+  let attempts = 0
+  const timer = window.setInterval(() => {
+    attempts += 1
+    if (isNativePlayerAvailable()) {
+      nativeAvailable.value = true
+      window.clearInterval(timer)
+    } else if (attempts >= 25) {
+      window.clearInterval(timer)
+    }
+  }, 200)
 })
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2]
@@ -122,6 +139,27 @@ const FORMAT_OPTIONS = [
             class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow transition-all"
             :class="reading.settings.value.autoplayNextChapter ? 'left-[22px]' : 'left-0.5'"
           />
+        </button>
+      </div>
+    </section>
+
+    <section v-if="nativeAvailable" class="card mt-4 p-5">
+      <h2 class="font-semibold">Background playback &amp; generation</h2>
+      <p class="mt-0.5 text-xs leading-relaxed text-text-muted">
+        Lips keeps a foreground service running while a chapter generates or plays, so Android does
+        not freeze it when the screen turns off. Some manufacturers (Xiaomi/HyperOS, Oppo, Vivo)
+        also need autostart allowed and battery restrictions lifted for Lips — otherwise the system
+        may still stop long jobs.
+      </p>
+      <div class="mt-3 flex flex-wrap gap-1.5">
+        <button class="btn-ghost press !py-2 !text-xs" @click="nativeOpenBatterySettings">
+          <BatteryCharging :size="13" /> Battery settings
+        </button>
+        <button class="btn-ghost press !py-2 !text-xs" @click="nativeOpenNotificationSettings">
+          <Bell :size="13" /> Notifications
+        </button>
+        <button class="btn-ghost press !py-2 !text-xs" @click="nativeOpenAppSettings">
+          App settings (autostart)
         </button>
       </div>
     </section>

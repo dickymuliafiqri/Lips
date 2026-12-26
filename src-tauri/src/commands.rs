@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 use serde::Serialize;
-use std::{path::PathBuf, sync::Mutex};
+use std::path::PathBuf;
 use tauri::{Manager, State};
 use uuid::Uuid;
 
@@ -20,16 +20,19 @@ pub const SCHEMA_V4: &str = include_str!("../migrations/v4.sql");
 /// v5 migration: word timings for karaoke highlighting.
 pub const SCHEMA_V5: &str = include_str!("../migrations/v5.sql");
 
+/// v6 migration: per-chapter playback spots.
+pub const SCHEMA_V6: &str = include_str!("../migrations/v6.sql");
+
 /// One migration entry, shared by the tauri-plugin-sql migrator and the Rust
 /// fallback runner so both paths apply exactly the same SQL exactly once.
-pub const MIGRATION_VERSION: i64 = 5;
+pub const MIGRATION_VERSION: i64 = 6;
 pub const MIGRATION_DESCRIPTION: &str = "initial schema";
 
-pub struct Db(pub Mutex<Connection>);
+pub struct Db(pub std::sync::Arc<std::sync::Mutex<Connection>>);
 
 /// Cooperative stop flag for the active chapter generation job.
 #[derive(Default)]
-pub struct GenerationGate(pub std::sync::Mutex<Option<String>>);
+pub struct GenerationGate(pub std::sync::Arc<std::sync::Mutex<Option<String>>>);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,6 +204,9 @@ CREATE TABLE IF NOT EXISTS jobs (
             )
             .map_err(|e| format!("schema v5: {e}"))?;
         }
+    }
+    if user_version < 6 {
+        conn.execute_batch(SCHEMA_V6).map_err(|e| format!("schema v6: {e}"))?;
     }
     conn.execute_batch(&format!("PRAGMA user_version = {MIGRATION_VERSION};"))
         .map_err(|e| format!("user_version set: {e}"))?;
@@ -1038,6 +1044,80 @@ pub async fn delete_segment(app: tauri::AppHandle, db: State<'_, Db>, id: String
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Per-chapter playback spots (source of truth for resume; the native player
+// service writes the same table while playing in the background).
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterSpot {
+    pub chapter_id: String,
+    pub segment_id: Option<String>,
+    pub idx: i64,
+    pub position_ms: i64,
+    pub speed: f64,
+    pub updated_at: i64,
+}
+
+fn upsert_spot_conn(conn: &Connection, spot: &ChapterSpot) -> CmdResult<()> {
+    conn.execute(
+        "INSERT INTO chapter_spots (chapter_id, segment_id, idx, position_ms, speed, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(chapter_id) DO UPDATE SET segment_id = excluded.segment_id,
+             idx = excluded.idx, position_ms = excluded.position_ms,
+             speed = excluded.speed, updated_at = excluded.updated_at",
+        rusqlite::params![
+            spot.chapter_id,
+            spot.segment_id,
+            spot.idx,
+            spot.position_ms,
+            spot.speed,
+            spot.updated_at
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_chapter_spots(db: State<'_, Db>) -> CmdResult<Vec<ChapterSpot>> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT chapter_id, segment_id, idx, position_ms, speed, updated_at
+             FROM chapter_spots ORDER BY updated_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(ChapterSpot {
+                chapter_id: r.get(0)?,
+                segment_id: r.get(1)?,
+                idx: r.get(2)?,
+                position_ms: r.get(3)?,
+                speed: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_chapter_spot(db: State<'_, Db>, spot: ChapterSpot) -> CmdResult<()> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    upsert_spot_conn(&conn, &spot)
+}
+
+#[tauri::command]
+pub async fn clear_chapter_spot(db: State<'_, Db>, chapter_id: String) -> CmdResult<()> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM chapter_spots WHERE chapter_id = ?1", [&chapter_id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod crud_tests {
     use super::*;
@@ -1045,7 +1125,7 @@ mod crud_tests {
     fn test_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        for sql in [SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5] {
+        for sql in [SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6] {
             conn.execute_batch(sql).unwrap();
         }
         conn
@@ -1124,5 +1204,36 @@ mod crud_tests {
             .unwrap();
         let seg = query_segment(&conn, "s2").unwrap();
         assert_eq!(seg.idx, 0);
+    }
+
+    #[test]
+    fn chapter_spots_upsert_and_clear() {
+        let conn = test_db();
+        seed(&conn);
+        let spot = ChapterSpot {
+            chapter_id: "c1".into(),
+            segment_id: Some("s2".into()),
+            idx: 1,
+            position_ms: 4200,
+            speed: 1.25,
+            updated_at: 1000,
+        };
+        upsert_spot_conn(&conn, &spot).unwrap();
+        let mut updated = spot.clone();
+        updated.position_ms = 9000;
+        updated.updated_at = 2000;
+        upsert_spot_conn(&conn, &updated).unwrap();
+        let row: (i64, i64) = conn
+            .query_row(
+                "SELECT position_ms, idx FROM chapter_spots WHERE chapter_id = 'c1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (9000, 1));
+        conn.execute("DELETE FROM chapter_spots WHERE chapter_id = 'c1'", [])
+            .unwrap();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM chapter_spots", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0);
     }
 }

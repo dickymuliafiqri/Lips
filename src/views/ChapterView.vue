@@ -36,7 +36,8 @@ import { splitParagraphs, truncate } from '@/lib/text'
 import { call, isTauri } from '@/lib/tauri'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import RestartConfirmDialog from '@/components/common/RestartConfirmDialog.vue'
-import { clearSpot, loadSpot, saveSpot, wouldRestart, type ChapterSpot } from '@/lib/spots'
+import { clearSpot, loadSpot, loadSpots, saveSpot, wouldRestart, type ChapterSpot } from '@/lib/spots'
+import { nativeStartKeepAlive, nativeStopKeepAlive } from '@/lib/nativePlayer'
 import type { Chapter, Segment, SegmentEffort, SegmentStatus, Volume } from '@/lib/types'
 
 const route = useRoute()
@@ -281,6 +282,7 @@ async function load() {
   try {
     chapter.value = await store.getChapter(chapterId.value)
     segments.value = await store.listSegments(chapterId.value)
+    await loadSpots()
     if (chapter.value?.bookId) {
       volumes.value = await store.listVolumes(chapter.value.bookId)
     }
@@ -509,6 +511,7 @@ async function exportChapter(format: 'mp3' | 'wav') {
   exporting.value = format
   error.value = null
   exportResult.value = null
+  nativeStartKeepAlive('Exporting audiobook…')
   try {
     const dir = await dataDir()
     const result = await call<ExportResult>('export_chapter_audio', {
@@ -525,6 +528,7 @@ async function exportChapter(format: 'mp3' | 'wav') {
     error.value = String(e)
   } finally {
     exporting.value = null
+    if (!player.playing) nativeStopKeepAlive()
   }
 }
 
@@ -533,6 +537,7 @@ async function exportBook(format: 'mp3' | 'wav') {
   exporting.value = `book-${format}`
   error.value = null
   exportResult.value = null
+  nativeStartKeepAlive('Exporting audiobook…')
   try {
     const dir = await dataDir()
     const results = await call<ExportResult[]>('export_book_audio', {
@@ -549,6 +554,7 @@ async function exportBook(format: 'mp3' | 'wav') {
     error.value = String(e)
   } finally {
     exporting.value = null
+    if (!player.playing) nativeStopKeepAlive()
   }
 }
 
@@ -762,7 +768,7 @@ async function maybeResume() {
 /** Scrolls to the remembered paragraph of this chapter on open. */
 function scrollToSpot() {
   const spot = loadSpot(chapterId.value)
-  if (!spot) return
+  if (!spot?.segmentId) return
   const el =
     cardEls.get(spot.segmentId) ??
     listEl.value?.querySelector<HTMLElement>(`[data-segment-id="${spot.segmentId}"]`)

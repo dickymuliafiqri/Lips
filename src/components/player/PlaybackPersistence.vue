@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted } from 'vue'
 import { call, isTauri } from '@/lib/tauri'
 import { usePlayerStore } from '@/stores/player'
+import { saveSpot } from '@/lib/spots'
 
 interface PlaybackState {
   chapterId: string | null
@@ -38,6 +39,13 @@ async function save() {
   } catch {
     /* best effort */
   }
+  saveSpot(player.current.chapterId, {
+    segmentId: player.current.segmentId,
+    idx: player.current.idx,
+    positionMs: state.positionMs,
+    speed: state.speed,
+    updatedAt: Date.now(),
+  })
 }
 
 onMounted(() => {

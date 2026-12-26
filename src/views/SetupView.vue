@@ -47,9 +47,24 @@ async function downloadAll() {
   error.value = null
   starting.value = true
   try {
-    for (const engine of recommended.value) {
-      if (engines.installedIds.has(engine.id)) continue
+    const wanted = recommended.value.filter((e) => !engines.installedIds.has(e.id))
+    for (const engine of wanted) {
       await engines.download(engine.id)
+    }
+    // Downloads are detached on the backend: wait until they report installed
+    // (via the engine-installed listener) or fail, polling the store.
+    const deadline = Date.now() + 15 * 60 * 1000
+    while (Date.now() < deadline) {
+      const pending = wanted.filter((e) => !engines.installedIds.has(e.id))
+      if (pending.length === 0) break
+      if (pending.every((e) => !engines.downloads[e.id])) {
+        throw new Error('download failed')
+      }
+      await new Promise((r) => window.setTimeout(r, 1500))
+      await engines.loadInstalled()
+    }
+    if (wanted.some((e) => !engines.installedIds.has(e.id))) {
+      throw new Error('download timed out')
     }
     step.value = 'ready'
   } catch (e) {

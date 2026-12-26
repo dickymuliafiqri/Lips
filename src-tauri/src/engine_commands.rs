@@ -24,11 +24,11 @@ use crate::engine::{
 type CmdResult<T> = Result<T, String>;
 
 /// Cancellation flags for in-flight downloads, keyed by engine id.
-pub struct DownloadState(pub std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<AtomicBool>>>);
+pub struct DownloadState(pub std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<AtomicBool>>>>);
 
 impl Default for DownloadState {
     fn default() -> Self {
-        Self(std::sync::Mutex::new(std::collections::HashMap::new()))
+        Self(std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())))
     }
 }
 
@@ -324,16 +324,23 @@ async fn download_engine_inner(
 pub async fn download_engine(
     app: tauri::AppHandle,
     db: State<'_, Db>,
-    downloads: State<'_, DownloadState>,
+    downloads: State<'_, std::sync::Arc<DownloadState>>,
     engine_id: String,
-) -> CmdResult<()> {
+) -> CmdResult<String> {
     let engine = catalog::find(&engine_id)
         .ok_or_else(|| format!("unknown engine: {engine_id}"))?;
-    download_engine_inner(&app, engine, &db, &downloads).await
+    let app2 = app.clone();
+    let db_arc = db.0.clone();
+    let downloads_arc = downloads.inner().clone();
+    tokio::spawn(async move {
+        let db_state = crate::commands::Db(db_arc);
+        let _ = download_engine_inner(&app2, engine, &db_state, &downloads_arc).await;
+    });
+    Ok(engine_id)
 }
 
 #[tauri::command]
-pub async fn cancel_download(downloads: State<'_, DownloadState>, engine_id: String) -> CmdResult<()> {
+pub async fn cancel_download(downloads: State<'_, std::sync::Arc<DownloadState>>, engine_id: String) -> CmdResult<()> {
     let guard = downloads.0.lock().map_err(|e| e.to_string())?;
     if let Some(flag) = guard.get(&engine_id) {
         flag.store(true, Ordering::Relaxed);
@@ -345,7 +352,7 @@ pub async fn cancel_download(downloads: State<'_, DownloadState>, engine_id: Str
 pub async fn delete_engine(
     app: tauri::AppHandle,
     db: State<'_, Db>,
-    loader: State<'_, EngineLoader>,
+    loader: State<'_, std::sync::Arc<EngineLoader>>,
     engine_id: String,
 ) -> CmdResult<()> {
     let data_dir = app_data(&app)?;
@@ -527,7 +534,7 @@ fn parse_effort(value: &str) -> Effort {
 #[tauri::command]
 pub async fn synth_segment(
     app: tauri::AppHandle,
-    loader: State<'_, EngineLoader>,
+    loader: State<'_, std::sync::Arc<EngineLoader>>,
     segment_id: String,
 ) -> CmdResult<SegmentDone> {
     let conn = open_worker_db(&app)?;
@@ -834,18 +841,20 @@ fn synth_one(
 }
 
 /// Generates every segment of a chapter that is not `done` yet, in order.
-/// Resume-friendly: it always starts from the first unfinished segment, so
-/// calling it again after Stop or an app restart picks up where it left off.
-/// Emits `segment-progress` per segment and `chapter-job-done` at the end.
+/// Detached: returns the chapter id immediately and runs the loop in a
+/// spawned task, so a paused/frozen webview cannot stall it. Progress is
+/// reported through `segment-progress`/`segment-done`/`chapter-job-done`
+/// events, and the final state can always be re-read from the database —
+/// which is also what makes the job resumable after the process dies.
 #[tauri::command]
 pub async fn generate_chapter(
     app: tauri::AppHandle,
-    loader: State<'_, EngineLoader>,
+    loader: State<'_, std::sync::Arc<EngineLoader>>,
     gate: State<'_, GenerationGate>,
     chapter_id: String,
     engine_id: Option<String>,
     effort: Option<String>,
-) -> CmdResult<Vec<SegmentDone>> {
+) -> CmdResult<String> {
     if let Some(effort) = &effort {
         if !matches!(effort.as_str(), "low" | "medium" | "high") {
             return Err(format!("invalid effort: {effort}"));
@@ -859,7 +868,38 @@ pub async fn generate_chapter(
         *running = Some(chapter_id.clone());
     }
 
-    let result = (|| -> CmdResult<Vec<SegmentDone>> {
+    let app2 = app.clone();
+    let loader_arc = loader.inner().clone();
+    let gate_arc = gate.0.clone();
+    let job_chapter = chapter_id.clone();
+    tokio::spawn(async move {
+        let result = run_generate_job(app2.clone(), loader_arc, gate_arc.clone(), job_chapter.clone(), engine_id, effort);
+        if let Ok(mut running) = gate_arc.lock() {
+            *running = None;
+        }
+        match &result {
+            Ok(_) => {
+                let _ = app2.emit("chapter-job-done", serde_json::json!({ "chapterId": job_chapter }));
+            }
+            Err(err) => {
+                let _ = app2.emit(
+                    "chapter-job-done",
+                    serde_json::json!({ "chapterId": job_chapter, "error": err }),
+                );
+            }
+        }
+    });
+    Ok(chapter_id)
+}
+
+fn run_generate_job(
+    app: tauri::AppHandle,
+    loader: std::sync::Arc<EngineLoader>,
+    gate: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    chapter_id: String,
+    engine_id: Option<String>,
+    effort: Option<String>,
+) -> CmdResult<Vec<SegmentDone>> {
         let conn = open_worker_db(&app)?;
         // The picker is the source of truth for paragraphs still to be made:
         // without this, Generate would keep using the old per-segment values.
@@ -899,7 +939,7 @@ pub async fn generate_chapter(
 
         for (segment_id, idx) in pending {
             // Cooperative stop check.
-            let stop = gate.0.lock().map(|g| g.as_deref() == Some("__stop__")).unwrap_or(false);
+            let stop = gate.lock().map(|g| g.as_deref() == Some("__stop__")).unwrap_or(false);
             if stop {
                 stopped = true;
                 break;
@@ -956,26 +996,54 @@ pub async fn generate_chapter(
 
         finish_job(&conn, &chapter_id, if stopped { "paused" } else { "done" });
         Ok(results)
-    })();
+}
 
-    {
-        if let Ok(mut running) = gate.0.lock() {
-            *running = None;
-        }
-    }
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerationStatus {
+    pub running: bool,
+    pub chapter_id: Option<String>,
+    pub done: i64,
+    pub total: i64,
+}
 
-    match &result {
-        Ok(_) => {
-            let _ = app.emit("chapter-job-done", serde_json::json!({ "chapterId": chapter_id }));
+/// Re-reads generation state from the gate + DB. Used by the frontend to
+/// resync after the webview was paused (events may have been missed).
+#[tauri::command]
+pub async fn get_generation_status(
+    app: tauri::AppHandle,
+    gate: State<'_, GenerationGate>,
+    chapter_id: Option<String>,
+) -> CmdResult<GenerationStatus> {
+    let (running, gate_chapter) = {
+        let guard = gate.0.lock().map_err(|e| e.to_string())?;
+        let value = guard.clone();
+        (value.is_some(), value.filter(|v| v != "__stop__"))
+    };
+    let effective = chapter_id.or(gate_chapter);
+    let (done, total) = match &effective {
+        Some(id) => {
+            let conn = open_worker_db(&app)?;
+            let total: i64 = conn
+                .query_row("SELECT COUNT(*) FROM segments WHERE chapter_id = ?1", [id], |r| r.get(0))
+                .unwrap_or(0);
+            let done: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM segments WHERE chapter_id = ?1 AND status = 'done'",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            (done, total)
         }
-        Err(err) => {
-            let _ = app.emit(
-                "chapter-job-done",
-                serde_json::json!({ "chapterId": chapter_id, "error": err }),
-            );
-        }
-    }
-    result
+        None => (0, 0),
+    };
+    Ok(GenerationStatus {
+        running,
+        chapter_id: effective,
+        done,
+        total,
+    })
 }
 
 /// Requests the running chapter job to stop after the current segment.
