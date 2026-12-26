@@ -209,9 +209,7 @@ function chaptersOf(volumeId: string): Chapter[] {
               class="card press group flex w-full items-center gap-4 p-4 text-left hover:border-marmalade/60 hover:shadow-sm"
               @click="router.push(`/chapter/${chapter.id}`)"
             >
-              <div
-                class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-marmalade/15 font-display text-lg font-semibold text-marmalade-700 dark:text-marmalade-300"
-              >
+              <div class="w-11 shrink-0 text-center font-display text-lg font-semibold text-text-muted">
                 {{ chapter.idx + 1 }}
               </div>
               <div class="min-w-0 flex-1">
@@ -238,9 +236,7 @@ function chaptersOf(volumeId: string): Chapter[] {
               class="card press group flex w-full items-center gap-4 p-4 text-left hover:border-marmalade/60 hover:shadow-sm"
               @click="router.push(`/chapter/${chapter.id}`)"
             >
-              <div
-                class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-marmalade/15 font-display text-lg font-semibold text-marmalade-700 dark:text-marmalade-300"
-              >
+              <div class="w-11 shrink-0 text-center font-display text-lg font-semibold text-text-muted">
                 {{ chapter.idx + 1 }}
               </div>
               <div class="min-w-0 flex-1">

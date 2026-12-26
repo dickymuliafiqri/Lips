@@ -21,6 +21,7 @@ import {
   FileDown,
   Library,
   Crosshair,
+  ArrowUp,
 } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { useEnginesStore } from '@/stores/engines'
@@ -60,7 +61,8 @@ const selectionTouched = ref(false)
 const followEnabled = ref(true)
 const listEl = ref<HTMLElement | null>(null)
 const cardEls = new Map<string, HTMLElement>()
-let programmaticScroll = false
+let scrollerEl: HTMLElement | null = null
+let programmaticUntil = 0
 let scrollTimer: number | null = null
 
 function setCardEl(id: string, el: unknown) {
@@ -68,15 +70,39 @@ function setCardEl(id: string, el: unknown) {
   else cardEls.delete(id)
 }
 
+/** The element that actually scrolls is <main> in App.vue, not the list. */
+function findScroller(): HTMLElement | null {
+  const main = listEl.value?.closest('main')
+  if (main) return main as HTMLElement
+  return (document.scrollingElement as HTMLElement | null) ?? null
+}
+
+function beginProgrammaticScroll() {
+  programmaticUntil = Date.now() + 900
+}
+
+/** Centers an element inside the real scroller (avoids window scroll side effects). */
+function scrollElementCenter(el: HTMLElement, smooth = true) {
+  const scroller = scrollerEl ?? findScroller()
+  beginProgrammaticScroll()
+  if (!scroller || scroller === document.scrollingElement) {
+    el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' })
+    return
+  }
+  const scrollerRect = scroller.getBoundingClientRect()
+  const elRect = el.getBoundingClientRect()
+  const top = scroller.scrollTop + (elRect.top - scrollerRect.top) - (scrollerRect.height - elRect.height) / 2
+  scroller.scrollTo({ top: Math.max(0, top), behavior: smooth ? 'smooth' : 'auto' })
+}
+
 function scrollToActive(smooth = true) {
   const id = player.current?.segmentId
-  const el = id ? cardEls.get(id) : undefined
+  if (!id) return
+  const el =
+    cardEls.get(id) ??
+    (listEl.value?.querySelector<HTMLElement>(`[data-segment-id="${id}"]`) || undefined)
   if (!el) return
-  programmaticScroll = true
-  el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' })
-  window.setTimeout(() => {
-    programmaticScroll = false
-  }, 600)
+  scrollElementCenter(el, smooth)
 }
 
 function toggleFollow() {
@@ -84,9 +110,26 @@ function toggleFollow() {
   if (followEnabled.value) scrollToActive(true)
 }
 
-/** Any real user scroll turns follow off; re-enable from the button. */
+/** Scroll to the very top (counts as a user scroll: follow turns off). */
+function scrollToTop() {
+  followEnabled.value = false
+  const scroller = scrollerEl ?? findScroller()
+  beginProgrammaticScroll()
+  if (scroller) scroller.scrollTo({ top: 0, behavior: 'smooth' })
+  else window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+/**
+ * Any real user scroll turns follow off; re-enable from the button.
+ * Programmatic smooth scrolling keeps extending the suppression window on
+ * every scroll event, so long scrolls are not mistaken for user input.
+ */
 function onUserScroll() {
-  if (programmaticScroll) return
+  const now = Date.now()
+  if (now < programmaticUntil) {
+    programmaticUntil = now + 300
+    return
+  }
   if (followEnabled.value) {
     followEnabled.value = false
   }
@@ -506,13 +549,11 @@ async function maybeResume() {
 function scrollToSpot() {
   const spot = loadSpot(chapterId.value)
   if (!spot) return
-  const el = cardEls.get(spot.segmentId)
+  const el =
+    cardEls.get(spot.segmentId) ??
+    listEl.value?.querySelector<HTMLElement>(`[data-segment-id="${spot.segmentId}"]`)
   if (!el) return
-  programmaticScroll = true
-  el.scrollIntoView({ behavior: 'auto', block: 'center' })
-  window.setTimeout(() => {
-    programmaticScroll = false
-  }, 300)
+  scrollElementCenter(el, false)
 }
 
 /** Saves where this chapter was last played (called continuously while playing). */
@@ -536,14 +577,10 @@ const savedSpot = computed<ChapterSpot | null>(() => {
 
 let spotTimer: number | null = null
 
-/** Id of the paragraph this chapter last stopped on (also used for the resume marker). */
-const lastPlayedSegmentId = computed<string | null>(() => {
-  const spot = savedSpot.value
-  if (!spot) return null
-  return spot.segmentId
-})
-
-/** Marks paragraphs in this chapter that have already been played. */
+/**
+ * Paragraphs already played in this chapter (everything before the saved
+ * spot). They are rendered dimmed instead of badged.
+ */
 const playedSegmentIds = computed<Set<string>>(() => {
   const spot = savedSpot.value
   const ids = new Set<string>()
@@ -554,7 +591,6 @@ const playedSegmentIds = computed<Set<string>>(() => {
   return ids
 })
 
-const isLastPlayed = (segment: Segment) => lastPlayedSegmentId.value === segment.id
 const isPlayed = (segment: Segment) => playedSegmentIds.value.has(segment.id)
 
 const isGeneratingSegment = (segment: Segment) => generation.currentSegmentId === segment.id
@@ -614,13 +650,21 @@ onMounted(async () => {
   spotTimer = window.setInterval(persistSpot, 2000)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', persistSpot)
-  listEl.value?.addEventListener('scroll', onUserScroll, { passive: true })
+  // The real scroller is <main> in App.vue; wheel/touch are direct user
+  // intent signals that programmatic scrolling never produces.
+  scrollerEl = findScroller()
+  scrollerEl?.addEventListener('scroll', onUserScroll, { passive: true })
+  window.addEventListener('wheel', onUserScroll, { passive: true })
+  window.addEventListener('touchmove', onUserScroll, { passive: true })
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('beforeunload', persistSpot)
-  listEl.value?.removeEventListener('scroll', onUserScroll)
+  scrollerEl?.removeEventListener('scroll', onUserScroll)
+  window.removeEventListener('wheel', onUserScroll)
+  window.removeEventListener('touchmove', onUserScroll)
+  scrollerEl = null
   if (scrollTimer) window.clearTimeout(scrollTimer)
   if (spotTimer) window.clearInterval(spotTimer)
   persistSpot()
@@ -802,20 +846,31 @@ watch(
       <span class="tabular-nums">{{ progressLabel }} · {{ percentDone }}%</span>
     </div>
 
-    <!-- Floating follow toggle: always reachable without scrolling up -->
-    <button
-      class="press fixed bottom-36 right-4 z-20 flex items-center gap-1.5 rounded-full px-3.5 py-2.5 text-xs font-semibold shadow-lg md:bottom-24 md:right-6"
-      :class="
-        followEnabled
-          ? 'bg-marmalade text-accent-contrast'
-          : 'bg-surface text-text-muted border border-border hover:text-text'
-      "
-      :aria-pressed="followEnabled"
-      title="Scroll the page to follow the paragraph being read"
-      @click="toggleFollow"
-    >
-      <Crosshair :size="16" />
-    </button>
+    <!-- Floating buttons: scroll to top + follow, always reachable -->
+    <div class="fixed bottom-36 right-4 z-20 flex flex-col gap-2 md:bottom-24 md:right-6">
+      <button
+        class="press flex h-11 w-11 items-center justify-center rounded-full border border-border bg-surface text-text-muted shadow-lg hover:text-text"
+        title="Scroll to top"
+        aria-label="Scroll to top"
+        @click="scrollToTop"
+      >
+        <ArrowUp :size="18" :stroke-width="2" />
+      </button>
+      <button
+        class="press flex h-11 w-11 items-center justify-center rounded-full shadow-lg"
+        :class="
+          followEnabled
+            ? 'bg-marmalade text-accent-contrast'
+            : 'bg-surface text-text-muted border border-border hover:text-text'
+        "
+        :aria-pressed="followEnabled"
+        title="Scroll the page to follow the paragraph being read"
+        aria-label="Toggle follow"
+        @click="toggleFollow"
+      >
+        <Crosshair :size="18" :stroke-width="2" />
+      </button>
+    </div>
 
     <div
       v-if="exportResult"
@@ -846,6 +901,7 @@ watch(
       <li
         v-for="segment in segments"
         :key="segment.id"
+        :data-segment-id="segment.id"
         :ref="(el) => setCardEl(segment.id, el)"
         class="card card-stretch p-3.5"
         :class="[
@@ -858,16 +914,7 @@ watch(
         ]"
       >
         <div class="flex items-start gap-3">
-          <span
-            class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-bold"
-            :class="
-              isLastPlayed(segment)
-                ? 'bg-marmalade text-accent-contrast'
-                : isPlayed(segment)
-                  ? 'bg-marmalade/20 text-marmalade-700 dark:text-marmalade-300'
-                  : 'bg-surface-2 text-text-muted'
-            "
-          >
+          <span class="mt-0.5 w-7 shrink-0 text-center font-mono text-xs font-bold text-text-muted">
             {{ segment.idx + 1 }}
           </span>
           <div class="min-w-0 flex-1">
@@ -879,7 +926,10 @@ watch(
               @click="toggleExpanded(segment)"
             >
               <div class="text-collapse" :class="isExpanded(segment) ? 'text-collapse-open' : 'text-collapse-closed'">
-                <p v-if="isPlayingSegment(segment)" class="text-sm leading-relaxed break-words">
+                <p
+                  v-if="isPlayingSegment(segment)"
+                  class="text-sm leading-relaxed break-words"
+                >
                   <span
                     v-for="(word, wi) in segment.text.split(/(\s+)/)"
                     :key="wi"
@@ -887,7 +937,11 @@ watch(
                     :class="karaokeClass(segment, wi)"
                   >{{ word }}</span>
                 </p>
-                <p v-else class="text-sm leading-relaxed break-words">
+                <p
+                  v-else
+                  class="text-sm leading-relaxed break-words"
+                  :class="isPlayed(segment) ? 'opacity-45' : ''"
+                >
                   {{ segment.text }}
                 </p>
               </div>
@@ -907,12 +961,6 @@ watch(
                   :class="segment.status === 'generating' ? 'animate-spin' : ''"
                 />
                 {{ STATUS_STYLES[segment.status]?.label ?? segment.status }}
-              </span>
-              <span v-if="isLastPlayed(segment) && segment.status === 'done'" class="chip chip-accent">
-                Last played
-              </span>
-              <span v-else-if="isPlayed(segment) && segment.status === 'done'" class="chip chip-muted">
-                Played
               </span>
               <span v-if="segment.durationMs" class="chip chip-muted tabular-nums">
                 <Clock3 :size="11" /> {{ formatDuration(segment.durationMs) }}
