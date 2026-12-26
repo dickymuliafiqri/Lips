@@ -408,10 +408,15 @@ async function maybeResume() {
   if (raw) {
     try {
       const saved = JSON.parse(raw) as { chapterId: string | null; segmentId: string | null; positionMs: number }
-      if (saved.chapterId === chapterId.value && saved.segmentId) {
+      // Never interrupt audio that is already playing (maybe from another chapter).
+      if (!player.current && saved.chapterId === chapterId.value && saved.segmentId) {
         await cacheAudioPaths()
         const seg = segments.value.find((s) => s.id === saved.segmentId && s.status === 'done')
-        const track = player.queue.find((t) => t.segmentId === saved.segmentId)
+        let track = player.queue.find((t) => t.segmentId === saved.segmentId)
+        if (!track && seg) {
+          player.fromSegments(segments.value, audioFiles.value, 0)
+          track = player.queue.find((t) => t.segmentId === saved.segmentId)
+        }
         if (seg && track) {
           player.playAtPosition(track, (saved.positionMs ?? 0) / 1000)
           sessionStorage.removeItem('lips:resume')
@@ -422,7 +427,8 @@ async function maybeResume() {
       /* ignore malformed state */
     }
   }
-  sessionStorage.removeItem('lips:resume')
+  // Keep the resume point when another chapter's audio is playing, drop it otherwise.
+  if (!player.current) sessionStorage.removeItem('lips:resume')
 }
 
 const isGeneratingSegment = (segment: Segment) => generation.currentSegmentId === segment.id
@@ -470,8 +476,11 @@ function toggleExpanded(segment: Segment) {
 onMounted(async () => {
   await Promise.all([load(), engines.loadAll()])
   await cacheAudioPaths()
-  // Build the chapter queue so Resume can resolve the saved track.
-  player.fromSegments(segments.value, audioFiles.value, 0)
+  // Only build the chapter queue when nothing is playing, so opening this
+  // page never interrupts audio from another chapter.
+  if (!player.current) {
+    player.fromSegments(segments.value, audioFiles.value, 0)
+  }
   await maybeResume()
   window.addEventListener('keydown', onKeydown)
   listEl.value?.addEventListener('scroll', onUserScroll, { passive: true })

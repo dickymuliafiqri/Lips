@@ -42,7 +42,7 @@ export function useAudioPlayer(ownElement = true) {
   }
 
   watch(
-    () => (player.current ? `${player.current.audioFile}|${player.current.updatedAt}` : ''),
+    () => (player.current ? `${player.current.segmentId}|${player.current.audioFile}|${player.current.updatedAt}` : ''),
     () => syncSource(),
   )
 

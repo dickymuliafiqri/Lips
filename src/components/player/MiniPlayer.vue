@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Pause, Play, SkipBack, SkipForward, X } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { Gauge, Pause, Play, SkipBack, SkipForward, X } from 'lucide-vue-next'
 import { truncate } from '@/lib/text'
 import { formatDuration } from '@/lib/format'
 import { usePlayerStore } from '@/stores/player'
@@ -8,6 +9,48 @@ import { useAudioPlayer } from '@/composables/useAudioQueue'
 const player = usePlayerStore()
 const { bind, onTimeUpdate, onLoadedMetadata, onEnded } = useAudioPlayer()
 
+const MIN_SPEED = 0.5
+const MAX_SPEED = 2.5
+const speedOpen = ref(false)
+
+/** 0..1 position of the knob for the current speed. */
+const tilt = computed(() => (player.speed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED))
+
+/** Drag the knob: the pointer x position across the track sets the speed. */
+function dragSpeed(event: PointerEvent) {
+  const el = event.currentTarget as HTMLElement
+  const rect = el.getBoundingClientRect()
+  const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+  const speed = MIN_SPEED + ratio * (MAX_SPEED - MIN_SPEED)
+  player.setSpeed(Math.round(speed * 20) / 20)
+}
+
+function tiltFromKey(event: KeyboardEvent) {
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+    event.preventDefault()
+    player.setSpeed(Math.round((player.speed - 0.05) * 20) / 20)
+  } else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    player.setSpeed(Math.round((player.speed + 0.05) * 20) / 20)
+  }
+}
+
+function resetSpeed() {
+  player.setSpeed(1)
+}
+
+let dragging = false
+function startDrag(event: PointerEvent) {
+  dragging = true
+  ;(event.target as HTMLElement).setPointerCapture(event.pointerId)
+  dragSpeed(event)
+}
+function moveDrag(event: PointerEvent) {
+  if (dragging) dragSpeed(event)
+}
+function endDrag() {
+  dragging = false
+}
 </script>
 
 <template>
@@ -50,6 +93,57 @@ const { bind, onTimeUpdate, onLoadedMetadata, onEnded } = useAudioPlayer()
       </div>
 
       <div class="flex shrink-0 items-center gap-0.5">
+        <!-- Speed tilt -->
+        <div class="relative">
+          <button
+            class="press flex items-center gap-1 rounded-full px-2 py-1.5 text-[11px] font-semibold text-text-muted hover:bg-surface-2"
+            title="Playback speed (drag the tilt)"
+            :aria-expanded="speedOpen"
+            @click="speedOpen = !speedOpen"
+          >
+            <Gauge :size="14" :stroke-width="1.8" />
+            {{ player.speed.toFixed(2).replace(/0$/, '') }}×
+          </button>
+
+          <div
+            v-if="speedOpen"
+            class="absolute bottom-full right-0 z-40 mb-2 w-64 rounded-2xl border border-border bg-surface p-3 shadow-xl"
+          >
+            <div class="flex items-center justify-between text-[11px] font-semibold text-text-muted">
+              <span>Speed</span>
+              <span class="tabular-nums text-text">{{ player.speed.toFixed(2) }}×</span>
+            </div>
+            <div
+              class="tilt mt-2"
+              role="slider"
+              tabindex="0"
+              aria-label="Playback speed"
+              :aria-valuemin="MIN_SPEED"
+              :aria-valuemax="MAX_SPEED"
+              :aria-valuenow="player.speed"
+              @pointerdown="startDrag"
+              @pointermove="moveDrag"
+              @pointerup="endDrag"
+              @pointercancel="endDrag"
+              @keydown="tiltFromKey"
+            >
+              <div class="tilt-track">
+                <div class="tilt-fill" :style="{ width: `${tilt * 100}%` }" />
+                <div class="tilt-center" />
+                <div class="tilt-knob" :style="{ left: `${tilt * 100}%` }" />
+              </div>
+            </div>
+            <div class="mt-1 flex justify-between text-[10px] text-text-muted">
+              <span>{{ MIN_SPEED }}×</span>
+              <span>1×</span>
+              <span>{{ MAX_SPEED }}×</span>
+            </div>
+            <button class="press mt-2 w-full rounded-full bg-surface-2 py-1 text-[11px] font-semibold text-text-muted hover:text-text" @click="resetSpeed">
+              Reset to 1×
+            </button>
+          </div>
+        </div>
+
         <button
           class="press rounded-full p-2 text-text-muted hover:bg-surface-2 disabled:opacity-40"
           :disabled="!player.hasPrev"
@@ -77,3 +171,54 @@ const { bind, onTimeUpdate, onLoadedMetadata, onEnded } = useAudioPlayer()
     </div>
   </div>
 </template>
+
+<style scoped>
+.tilt {
+  touch-action: none;
+  cursor: ew-resize;
+  padding: 6px 0;
+}
+
+.tilt:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 0.5rem;
+}
+
+.tilt-track {
+  position: relative;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: var(--surface-2);
+  overflow: visible;
+}
+
+.tilt-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 9999px;
+  background: var(--accent);
+}
+
+.tilt-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 1px;
+  height: 0.75rem;
+  transform: translate(-50%, -50%);
+  background: var(--border-strong);
+}
+
+.tilt-knob {
+  position: absolute;
+  top: 50%;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 9999px;
+  border: 2px solid var(--accent);
+  background: var(--surface);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+}
+</style>
