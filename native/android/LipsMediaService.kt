@@ -403,7 +403,7 @@ object NativePlayerManager {
               PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or
               PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO
           )
-          .setState(state, position, speed.toDouble())
+          .setState(state, position, speed)
           .build()
       )
     } catch (_: Exception) {}
@@ -781,7 +781,7 @@ class LipsMediaService : Service() {
     val manager = getSystemService(NotificationManager::class.java)
     if (manager.getNotificationChannel(CHANNEL_ID) == null) {
       manager.createNotificationChannel(
-        Notification.NotificationChannel(CHANNEL_ID, "Playback", NotificationManager.IMPORTANCE_LOW)
+        NotificationChannel(CHANNEL_ID, "Playback", NotificationManager.IMPORTANCE_LOW)
       )
     }
   }
