@@ -2,7 +2,7 @@ pub mod commands;
 pub mod engine;
 pub mod engine_commands;
 
-use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2};
+use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2, SCHEMA_V3};
 use engine::EngineLoader;
 use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
@@ -21,6 +21,12 @@ fn sql_migrations() -> Vec<Migration> {
             version: 2,
             description: "generation control, playback state",
             sql: SCHEMA_V2,
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 3,
+            description: "per-segment effort",
+            sql: SCHEMA_V3,
             kind: MigrationKind::Up,
         },
     ]
@@ -78,6 +84,8 @@ pub fn run() {
             engine_commands::generate_chapter,
             engine_commands::stop_generation,
             engine_commands::skip_segment,
+            engine_commands::update_segment_options,
+            engine_commands::update_chapter_options,
             engine_commands::get_playback_state,
             engine_commands::save_playback_state,
         ])

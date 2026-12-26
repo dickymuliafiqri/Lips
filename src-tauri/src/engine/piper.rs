@@ -16,7 +16,7 @@ use super::{
     engine_err,
     manifest::{EngineManifest, PiperConfig},
     phonemize::{self, Lang},
-    EngineResult, SynthRequest, SynthResult, TtsEngine, VoiceInfo,
+    Effort, EngineResult, SynthRequest, SynthResult, TtsEngine, VoiceInfo,
 };
 
 /// Piper preprocessor conventions: the phoneme sequence is wrapped in
@@ -142,7 +142,7 @@ impl PiperEngine {
         phonemes_to_ids(&self.config, phonemes)
     }
 
-    fn run_model(&self, ids: &[i64], speaker_id: i64, speed: f32) -> EngineResult<Vec<f32>> {
+    fn run_model(&self, ids: &[i64], speaker_id: i64, speed: f32, effort: Effort) -> EngineResult<Vec<f32>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -152,13 +152,16 @@ impl PiperEngine {
         let lengths =
             Tensor::from_array(([1usize], vec![len])).map_err(|e| engine_err(format!("lengths tensor: {e}")))?;
         let speed = if speed.is_finite() && speed > 0.1 { speed } else { 1.0 };
+        let noise = effort.noise_scale();
         // length_scale is inversely related to speed: 2x speed = half the frames.
+        // Effort scales the model's own sampling noise: low = steadier,
+        // high = more expressive.
         let scales = Tensor::from_array((
             [3usize],
             vec![
-                self.config.inference.noise_scale,
+                self.config.inference.noise_scale * noise,
                 self.config.inference.length_scale / speed,
-                self.config.inference.noise_w,
+                self.config.inference.noise_w * noise,
             ],
         ))
         .map_err(|e| engine_err(format!("scales tensor: {e}")))?;
@@ -243,7 +246,7 @@ impl TtsEngine for PiperEngine {
             let Some(ids) = self.phoneme_ids(&phonemes) else {
                 continue; // nothing speakable in this sentence
             };
-            chunks.push(self.run_model(&ids, speaker, req.speed)?);
+            chunks.push(self.run_model(&ids, speaker, req.speed, req.effort)?);
         }
         if chunks.is_empty() {
             return Err(engine_err("no speakable phonemes after filtering"));

@@ -32,9 +32,12 @@ export interface Segment {
   engineId: string | null
   voiceId: string | null
   speed: number
+  effort: SegmentEffort
   errorMsg: string | null
   updatedAt: number
 }
+
+export type SegmentEffort = 'low' | 'medium' | 'high'
 
 /* ---- engines ---- */
 

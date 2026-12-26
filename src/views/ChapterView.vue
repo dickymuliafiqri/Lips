@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
@@ -14,15 +14,18 @@ import {
   Clock3,
   Pause,
   FastForward,
+  RefreshCw,
+  ChevronDown,
+  ChevronUp,
+  Mic,
 } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { useEnginesStore } from '@/stores/engines'
 import { useGenerationStore } from '@/stores/generation'
 import { usePlayerStore } from '@/stores/player'
 import { formatCount, formatDuration } from '@/lib/format'
-import { truncate } from '@/lib/text'
 import { call, isTauri } from '@/lib/tauri'
-import type { Chapter, Segment, SegmentStatus } from '@/lib/types'
+import type { Chapter, Segment, SegmentEffort, SegmentStatus } from '@/lib/types'
 
 const route = useRoute()
 const router = useRouter()
@@ -38,6 +41,31 @@ const loading = ref(true)
 const error = ref<string | null>(null)
 /** segmentId -> absolute WAV path, for the player */
 const audioFiles = ref<Record<string, string>>({})
+
+/* ---- chapter-wide engine / effort selection ---- */
+const selectedEngineId = ref<string>('')
+const selectedEffort = ref<SegmentEffort>('medium')
+const applying = ref(false)
+const expanded = reactive<Record<string, boolean>>({})
+
+const EFFORTS: { value: SegmentEffort; label: string; hint: string }[] = [
+  { value: 'low', label: 'Low', hint: 'Steadiest, least expressive' },
+  { value: 'medium', label: 'Medium', hint: 'Balanced' },
+  { value: 'high', label: 'High', hint: 'Most expressive, least stable' },
+]
+
+const ENGINE_LABELS: Record<string, string> = {
+  'piper-id_ID-news_tts-medium': 'Piper Indonesian',
+  'piper-en_US-lessac-medium': 'Piper English',
+  'arbotts-nina-v3': 'ArboTTS Nina',
+  'arbotts-omar-v3': 'ArboTTS Omar',
+}
+
+function engineName(id: string | null | undefined): string {
+  if (!id) return 'Default'
+  const found = engines.installed.find((e) => e.id === id) ?? engines.catalog.find((e) => e.id === id)
+  return found?.name ?? ENGINE_LABELS[id] ?? id
+}
 
 const STATUS_STYLES: Record<SegmentStatus, { chip: string; label: string }> = {
   pending: { chip: 'chip-muted', label: 'Waiting' },
@@ -82,8 +110,25 @@ const progressLabel = computed(() =>
 const percentDone = computed(() =>
   segments.value.length ? Math.round((doneCount.value / segments.value.length) * 100) : 0,
 )
-const currentEngineName = computed(() => engines.defaultEngine?.name ?? null)
+const currentEngineName = computed(() => engineName(selectedEngineId.value || engines.defaultEngine?.id))
 const allDone = computed(() => segments.value.length > 0 && doneCount.value === segments.value.length)
+
+/** True when the chosen engine/effort differs from what the audio was made with. */
+const hasStaleAudio = computed(() =>
+  doneCount.value > 0 &&
+  segments.value.some(
+    (s) =>
+      s.status === 'done' &&
+      ((selectedEngineId.value && s.engineId !== selectedEngineId.value) ||
+        s.effort !== selectedEffort.value),
+  ),
+)
+
+function syncSelectionFromSegments() {
+  const ready = segments.value.find((s) => s.status === 'done' && s.engineId)
+  selectedEngineId.value = ready?.engineId ?? engines.defaultEngine?.id ?? ''
+  selectedEffort.value = ready?.effort ?? 'medium'
+}
 
 async function load() {
   if (!isTauri()) {
@@ -96,10 +141,30 @@ async function load() {
     chapter.value = await store.getChapter(chapterId.value)
     segments.value = await store.listSegments(chapterId.value)
     generation.setSegments(segments.value)
+    syncSelectionFromSegments()
   } catch (e) {
     error.value = String(e)
   } finally {
     loading.value = false
+  }
+}
+
+async function applyOptionsToChapter() {
+  if (generation.running || segments.value.length === 0) return
+  applying.value = true
+  try {
+    await call<number>('update_chapter_options', {
+      chapterId: chapterId.value,
+      engineId: selectedEngineId.value || null,
+      voiceId: null,
+      effort: selectedEffort.value,
+    })
+    await load()
+    await cacheAudioPaths()
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    applying.value = false
   }
 }
 
@@ -117,6 +182,38 @@ async function stopGeneration() {
 async function retrySegment(segmentId: string) {
   await generation.retry(segmentId)
   await cacheAudioPaths()
+}
+
+async function regenerateSegment(segment: Segment) {
+  if (generation.running) return
+  try {
+    await call<void>('update_segment_options', {
+      segmentId: segment.id,
+      engineId: selectedEngineId.value || null,
+      voiceId: null,
+      effort: selectedEffort.value,
+    })
+    await generation.retry(segment.id)
+    await cacheAudioPaths()
+  } catch (e) {
+    error.value = String(e)
+  }
+}
+
+async function setSegmentEffort(segment: Segment, effort: SegmentEffort) {
+  if (generation.running) return
+  try {
+    await call<void>('update_segment_options', {
+      segmentId: segment.id,
+      engineId: segment.engineId ?? (selectedEngineId.value || null),
+      voiceId: segment.voiceId ?? null,
+      effort,
+    })
+    segment.effort = effort
+    segment.status = 'pending'
+  } catch (e) {
+    error.value = String(e)
+  }
 }
 
 async function skipSegment(segmentId: string) {
@@ -142,7 +239,10 @@ function playSegment(segment: Segment) {
   if (!file) return
   player.fromSegments(segments.value, audioFiles.value)
   const index = player.queue.findIndex((t) => t.segmentId === segment.id)
-  if (index >= 0) player.playAt(index)
+  if (index >= 0) {
+    player.playAt(index)
+    expanded[segment.id] = true
+  }
 }
 
 /** Plays the whole chapter from the first ready paragraph. */
@@ -176,6 +276,13 @@ async function maybeResume() {
 }
 
 const isGeneratingSegment = (segment: Segment) => generation.currentSegmentId === segment.id
+const isPlayingSegment = (segment: Segment) => player.current?.segmentId === segment.id && player.playing
+/** Expanded when playing or manually toggled. */
+const isExpanded = (segment: Segment) => isPlayingSegment(segment) || !!expanded[segment.id]
+
+function toggleExpanded(segment: Segment) {
+  expanded[segment.id] = !expanded[segment.id]
+}
 
 onMounted(async () => {
   await Promise.all([load(), engines.loadAll()])
@@ -186,6 +293,7 @@ onMounted(async () => {
 })
 watch(chapterId, async () => {
   audioFiles.value = {}
+  for (const key of Object.keys(expanded)) delete expanded[key]
   await load()
   await cacheAudioPaths()
 })
@@ -257,14 +365,72 @@ watch(
       </div>
     </header>
 
+    <!-- Engine & effort picker for the chapter -->
+    <section class="card mt-5 flex flex-wrap items-end gap-3 p-3.5">
+      <label class="min-w-0 flex-1 basis-52 text-xs">
+        <span class="mb-1 flex items-center gap-1.5 font-semibold text-text-muted">
+          <Mic :size="12" /> Voice engine
+        </span>
+        <select
+          v-model="selectedEngineId"
+          class="field !py-2"
+          :disabled="generation.running || engines.installed.length === 0"
+        >
+          <option v-if="engines.installed.length === 0" value="">No engine installed</option>
+          <option v-for="engine in engines.installed" :key="engine.id" :value="engine.id">
+            {{ engine.name }}
+          </option>
+        </select>
+      </label>
+
+      <div class="text-xs">
+        <span class="mb-1 block font-semibold text-text-muted">Effort</span>
+        <div class="flex rounded-full bg-surface-2 p-0.5" role="radiogroup" aria-label="Generation effort">
+          <button
+            v-for="e in EFFORTS"
+            :key="e.value"
+            role="radio"
+            :aria-checked="selectedEffort === e.value"
+            :title="e.hint"
+            class="press rounded-full px-3 py-1.5 font-semibold"
+            :class="
+              selectedEffort === e.value
+                ? 'bg-marmalade text-accent-contrast'
+                : 'text-text-muted hover:text-text'
+            "
+            :disabled="generation.running"
+            @click="selectedEffort = e.value"
+          >
+            {{ e.label }}
+          </button>
+        </div>
+      </div>
+
+      <button
+        v-if="hasStaleAudio"
+        class="press flex items-center gap-1.5 rounded-full bg-danger/10 px-3.5 py-2 text-xs font-semibold text-danger hover:bg-danger/20 disabled:opacity-50"
+        :disabled="generation.running || applying"
+        title="Apply this engine and effort to every paragraph and regenerate the chapter"
+        @click="applyOptionsToChapter"
+      >
+        <RefreshCw :size="13" :class="applying ? 'animate-spin' : ''" />
+        Apply to chapter &amp; regenerate
+      </button>
+
+      <p class="w-full text-[11px] text-text-muted sm:w-auto sm:flex-1">
+        Reading with <span class="font-medium text-text">{{ currentEngineName }}</span>
+        · effort <span class="font-medium text-text">{{ selectedEffort }}</span>.
+        <template v-if="hasStaleAudio">
+          Some paragraphs were made with other settings.
+        </template>
+      </p>
+    </section>
+
     <div class="mt-4 flex items-center gap-3 text-xs text-text-muted">
       <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2">
         <div class="h-full rounded-full bg-marmalade transition-all" :style="{ width: `${percentDone}%` }" />
       </div>
       <span class="tabular-nums">{{ progressLabel }} · {{ percentDone }}%</span>
-    </div>
-    <div v-if="currentEngineName" class="mt-1.5 text-[11px] text-text-muted">
-      Reading with <span class="font-medium text-text">{{ currentEngineName }}</span>
     </div>
 
     <div
@@ -289,63 +455,125 @@ watch(
       <li
         v-for="segment in segments"
         :key="segment.id"
-        class="card flex items-start gap-3 p-3.5 transition-colors"
+        class="card p-3.5 transition-colors"
         :class="
-          player.current?.segmentId === segment.id
+          isPlayingSegment(segment)
             ? '!border-marmalade bg-marmalade/5'
             : isGeneratingSegment(segment)
               ? '!border-marmalade/60'
               : ''
         "
       >
-        <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-2 font-mono text-xs font-bold text-text-muted">
-          {{ segment.idx + 1 }}
-        </span>
-        <div class="min-w-0 flex-1">
-          <p class="text-sm leading-relaxed">{{ truncate(segment.text, 220) }}</p>
-          <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
-            <span class="chip" :class="STATUS_STYLES[segment.status]?.chip ?? STATUS_STYLES.pending.chip">
-              <component
-                :is="statusIcon(segment.status)"
-                :size="12"
-                :class="segment.status === 'generating' ? 'animate-spin' : ''"
-              />
-              {{ STATUS_STYLES[segment.status]?.label ?? segment.status }}
-            </span>
-            <span v-if="segment.durationMs" class="chip chip-muted tabular-nums">
-              <Clock3 :size="11" /> {{ formatDuration(segment.durationMs) }}
-            </span>
-            <span v-if="segment.speed !== 1" class="chip chip-muted">{{ segment.speed }}×</span>
-            <span v-if="segment.errorMsg" class="truncate text-danger">{{ segment.errorMsg }}</span>
-          </div>
-        </div>
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-2 font-mono text-xs font-bold text-text-muted">
+            {{ segment.idx + 1 }}
+          </span>
+          <div class="min-w-0 flex-1">
+            <!-- Paragraph text: collapsed to 2 lines, expands when playing or tapped -->
+            <button
+              class="block w-full text-left"
+              :aria-expanded="isExpanded(segment)"
+              title="Tap to expand or collapse"
+              @click="toggleExpanded(segment)"
+            >
+              <p
+                class="text-sm leading-relaxed"
+                :class="isExpanded(segment) ? 'break-words' : 'line-clamp-2'"
+              >
+                {{ segment.text }}
+              </p>
+              <span
+                v-if="!isExpanded(segment) && segment.text.length > 110"
+                class="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-marmalade-700 dark:text-marmalade-300"
+              >
+                Read full paragraph <ChevronDown :size="12" />
+              </span>
+            </button>
 
-        <div class="flex shrink-0 items-center gap-1">
-          <button
-            v-if="segment.status === 'done'"
-            class="press flex h-8 w-8 items-center justify-center rounded-full bg-marmalade/15 text-marmalade-700 hover:bg-marmalade/25 dark:text-marmalade-300"
-            title="Play paragraph"
-            @click="playSegment(segment)"
-          >
-            <Play :size="13" />
-          </button>
-          <button
-            v-if="segment.status === 'error'"
-            class="press flex h-8 w-8 items-center justify-center rounded-full bg-danger/10 text-danger hover:bg-danger/20"
-            :disabled="generation.running"
-            :title="generation.running ? 'Stop the chapter job before retrying' : 'Retry paragraph'"
-            @click="retrySegment(segment.id)"
-          >
-            <RotateCcw :size="13" />
-          </button>
-          <button
-            v-if="(segment.status === 'pending' || segment.status === 'error') && generation.running"
-            class="press flex h-8 w-8 items-center justify-center rounded-full bg-surface-2 text-text-muted hover:bg-surface-2/80"
-            title="Skip this paragraph"
-            @click="skipSegment(segment.id)"
-          >
-            <FastForward :size="13" />
-          </button>
+            <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+              <span class="chip" :class="STATUS_STYLES[segment.status]?.chip ?? STATUS_STYLES.pending.chip">
+                <component
+                  :is="statusIcon(segment.status)"
+                  :size="12"
+                  :class="segment.status === 'generating' ? 'animate-spin' : ''"
+                />
+                {{ STATUS_STYLES[segment.status]?.label ?? segment.status }}
+              </span>
+              <span v-if="segment.durationMs" class="chip chip-muted tabular-nums">
+                <Clock3 :size="11" /> {{ formatDuration(segment.durationMs) }}
+              </span>
+              <span v-if="segment.status === 'done' && segment.engineId" class="chip chip-muted">
+                {{ engineName(segment.engineId) }}
+              </span>
+              <span v-if="segment.status === 'done'" class="chip chip-muted capitalize">
+                {{ segment.effort }}
+              </span>
+              <span v-if="segment.speed !== 1" class="chip chip-muted">{{ segment.speed }}×</span>
+              <span v-if="segment.errorMsg" class="truncate text-danger">{{ segment.errorMsg }}</span>
+            </div>
+
+            <!-- Per-segment controls when expanded -->
+            <div v-if="isExpanded(segment)" class="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-border pt-2.5">
+              <span class="text-[11px] font-semibold text-text-muted">Effort for this paragraph:</span>
+              <button
+                v-for="e in EFFORTS"
+                :key="e.value"
+                class="press rounded-full px-2.5 py-1 text-[11px] font-semibold"
+                :class="
+                  segment.effort === e.value
+                    ? 'bg-marmalade text-accent-contrast'
+                    : 'bg-surface-2 text-text-muted hover:text-text'
+                "
+                :disabled="generation.running"
+                @click="setSegmentEffort(segment, e.value)"
+              >
+                {{ e.label }}
+              </button>
+              <button
+                v-if="segment.status === 'done'"
+                class="press ml-auto flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 text-[11px] font-semibold text-text hover:bg-marmalade/15 disabled:opacity-40"
+                :disabled="generation.running"
+                title="Re-render this paragraph with the chapter's engine and effort"
+                @click="regenerateSegment(segment)"
+              >
+                <RefreshCw :size="11" /> Regenerate
+              </button>
+              <button
+                class="press flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold text-text-muted hover:bg-surface-2"
+                @click="toggleExpanded(segment)"
+              >
+                Collapse <ChevronUp :size="11" />
+              </button>
+            </div>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-1">
+            <button
+              v-if="segment.status === 'done'"
+              class="press flex h-8 w-8 items-center justify-center rounded-full bg-marmalade/15 text-marmalade-700 hover:bg-marmalade/25 dark:text-marmalade-300"
+              title="Play paragraph"
+              @click="playSegment(segment)"
+            >
+              <Play :size="13" />
+            </button>
+            <button
+              v-if="segment.status === 'error'"
+              class="press flex h-8 w-8 items-center justify-center rounded-full bg-danger/10 text-danger hover:bg-danger/20"
+              :disabled="generation.running"
+              :title="generation.running ? 'Stop the chapter job before retrying' : 'Retry paragraph'"
+              @click="retrySegment(segment.id)"
+            >
+              <RotateCcw :size="13" />
+            </button>
+            <button
+              v-if="(segment.status === 'pending' || segment.status === 'error') && generation.running"
+              class="press flex h-8 w-8 items-center justify-center rounded-full bg-surface-2 text-text-muted hover:bg-surface-2/80"
+              title="Skip this paragraph"
+              @click="skipSegment(segment.id)"
+            >
+              <FastForward :size="13" />
+            </button>
+          </div>
         </div>
       </li>
     </ol>

@@ -11,9 +11,12 @@ pub const SCHEMA: &str = include_str!("../migrations/schema.sql");
 /// v2 migration: generation control, per-segment progress, playback position.
 pub const SCHEMA_V2: &str = include_str!("../migrations/v2.sql");
 
+/// v3 migration: per-segment effort.
+pub const SCHEMA_V3: &str = include_str!("../migrations/v3.sql");
+
 /// One migration entry, shared by the tauri-plugin-sql migrator and the Rust
 /// fallback runner so both paths apply exactly the same SQL exactly once.
-pub const MIGRATION_VERSION: i64 = 2;
+pub const MIGRATION_VERSION: i64 = 3;
 pub const MIGRATION_DESCRIPTION: &str = "initial schema";
 
 pub struct Db(pub Mutex<Connection>);
@@ -60,6 +63,7 @@ pub struct Segment {
     pub engine_id: Option<String>,
     pub voice_id: Option<String>,
     pub speed: f64,
+    pub effort: String,
     pub error_msg: Option<String>,
     pub updated_at: i64,
 }
@@ -121,6 +125,18 @@ CREATE TABLE IF NOT EXISTS jobs (
             SCHEMA_V2
         };
         conn.execute_batch(sql).map_err(|e| format!("schema v2: {e}"))?;
+    }
+    if user_version < 3 {
+        let has_col: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('segments') WHERE name = 'effort'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if has_col == 0 {
+            conn.execute_batch(SCHEMA_V3).map_err(|e| format!("schema v3: {e}"))?;
+        }
     }
     conn.execute_batch(&format!("PRAGMA user_version = {MIGRATION_VERSION};"))
         .map_err(|e| format!("user_version set: {e}"))?;
@@ -453,7 +469,7 @@ pub async fn list_segments(db: State<'_, Db>, chapter_id: String) -> CmdResult<V
     let mut stmt = conn
         .prepare(
             "SELECT id, chapter_id, idx, text, status, audio_path, duration_ms, engine_id,
-                    voice_id, speed, error_msg, updated_at
+                    voice_id, speed, error_msg, updated_at, effort
              FROM segments WHERE chapter_id = ?1 ORDER BY idx ASC",
         )
         .map_err(|e| e.to_string())?;
@@ -472,6 +488,7 @@ pub async fn list_segments(db: State<'_, Db>, chapter_id: String) -> CmdResult<V
                 speed: r.get(9)?,
                 error_msg: r.get(10)?,
                 updated_at: r.get(11)?,
+                effort: r.get(12)?,
             })
         })
         .map_err(|e| e.to_string())?;

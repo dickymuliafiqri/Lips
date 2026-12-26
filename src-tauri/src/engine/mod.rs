@@ -52,6 +52,25 @@ pub struct VoiceInfo {
     pub sample_path: Option<String>,
 }
 
+/// Sampling effort for one synthesis call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+}
+
+impl Effort {
+    /// Multiplier applied to the model's own sampling noise scales.
+    pub fn noise_scale(self) -> f32 {
+        match self {
+            Effort::Low => 0.75,
+            Effort::Medium => 1.0,
+            Effort::High => 1.35,
+        }
+    }
+}
+
 /// Everything an adapter needs for one synthesis call.
 #[derive(Debug, Clone)]
 pub struct SynthRequest {
@@ -59,6 +78,20 @@ pub struct SynthRequest {
     pub voice_id: String,
     pub speed: f32,
     pub out_path: PathBuf,
+    pub effort: Effort,
+}
+
+impl SynthRequest {
+    /// Base constructor with default effort.
+    pub fn new(text: impl Into<String>, voice_id: impl Into<String>, speed: f32, out_path: PathBuf) -> Self {
+        Self {
+            text: text.into(),
+            voice_id: voice_id.into(),
+            speed,
+            out_path,
+            effort: Effort::Medium,
+        }
+    }
 }
 
 /// What the adapter produced.

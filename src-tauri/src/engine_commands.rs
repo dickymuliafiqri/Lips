@@ -18,7 +18,7 @@ use crate::engine::{
     catalog::{self, CatalogEngine},
     manifest::EngineManifest,
     store,
-    EngineLoader, SynthRequest,
+    EngineLoader, Effort, SynthRequest,
 };
 
 type CmdResult<T> = Result<T, String>;
@@ -470,11 +470,12 @@ struct SegmentRow {
     engine_id: Option<String>,
     voice_id: Option<String>,
     speed: f64,
+    effort: String,
 }
 
 fn load_segment(conn: &Connection, segment_id: &str) -> CmdResult<SegmentRow> {
     conn.query_row(
-        "SELECT id, chapter_id, idx, text, engine_id, voice_id, speed FROM segments WHERE id = ?1",
+        "SELECT id, chapter_id, idx, text, engine_id, voice_id, speed, effort FROM segments WHERE id = ?1",
         [segment_id],
         |r| {
             Ok(SegmentRow {
@@ -485,6 +486,7 @@ fn load_segment(conn: &Connection, segment_id: &str) -> CmdResult<SegmentRow> {
                 engine_id: r.get(4)?,
                 voice_id: r.get(5)?,
                 speed: r.get(6)?,
+                effort: r.get(7)?,
             })
         },
     )
@@ -502,6 +504,16 @@ fn pick_voice(manifest: &EngineManifest, voice_id: Option<&str>) -> String {
         .first()
         .map(|v| v.id.clone())
         .unwrap_or_else(|| "speaker_0".into())
+}
+
+/// Effort maps to VITS sampling noise: lower noise is steadier and more
+/// predictable, higher noise is more expressive but less stable.
+fn parse_effort(value: &str) -> Effort {
+    match value {
+        "low" => Effort::Low,
+        "high" => Effort::High,
+        _ => Effort::Medium,
+    }
 }
 
 #[tauri::command]
@@ -533,6 +545,63 @@ pub async fn set_segment_status(
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Sets per-segment synthesis options before regenerating it: engine, voice
+/// and effort. Passing null clears a field (engine/voice fall back to the
+/// default). Also resets the segment to pending so the job picks it up again.
+#[tauri::command]
+pub async fn update_segment_options(
+    app: tauri::AppHandle,
+    segment_id: String,
+    engine_id: Option<String>,
+    voice_id: Option<String>,
+    effort: Option<String>,
+) -> CmdResult<()> {
+    if let Some(effort) = &effort {
+        if !matches!(effort.as_str(), "low" | "medium" | "high") {
+            return Err(format!("invalid effort: {effort}"));
+        }
+    }
+    let conn = open_worker_db(&app)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    conn.execute(
+        "UPDATE segments SET engine_id = ?1, voice_id = ?2,
+                effort = COALESCE(?3, effort), status = 'pending', updated_at = ?4
+         WHERE id = ?5",
+        rusqlite::params![engine_id, voice_id, effort, now, segment_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Applies engine/voice/effort to every segment of a chapter and resets them
+/// to pending, so the next Generate re-renders the whole chapter with the new
+/// choice.
+#[tauri::command]
+pub async fn update_chapter_options(
+    app: tauri::AppHandle,
+    chapter_id: String,
+    engine_id: Option<String>,
+    voice_id: Option<String>,
+    effort: Option<String>,
+) -> CmdResult<i64> {
+    if let Some(effort) = &effort {
+        if !matches!(effort.as_str(), "low" | "medium" | "high") {
+            return Err(format!("invalid effort: {effort}"));
+        }
+    }
+    let conn = open_worker_db(&app)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let changed = conn
+        .execute(
+            "UPDATE segments SET engine_id = ?1, voice_id = ?2,
+                    effort = COALESCE(?3, effort), status = 'pending', updated_at = ?4
+             WHERE chapter_id = ?5",
+            rusqlite::params![engine_id, voice_id, effort, now, chapter_id],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(changed as i64)
 }
 
 #[tauri::command]
@@ -662,8 +731,8 @@ fn synth_one(
     let segment = load_segment(conn, segment_id)?;
 
     let engine_id = match segment.engine_id.clone() {
-        Some(id) => id,
-        None => default_engine_id(conn)?.ok_or_else(|| "no TTS engine installed".to_string())?,
+        Some(id) if !id.is_empty() => id,
+        _ => default_engine_id(conn)?.ok_or_else(|| "no TTS engine installed".to_string())?,
     };
 
     let engine_dir = store::engine_dir(&data_dir, &engine_id);
@@ -679,6 +748,7 @@ fn synth_one(
             voice_id: voice_id.clone(),
             speed: segment.speed as f32,
             out_path,
+            effort: parse_effort(&segment.effort),
         };
         // Load outside the inference lock, then synthesize while holding only
         // the loaded-engine lock so concurrent calls serialize cleanly.
