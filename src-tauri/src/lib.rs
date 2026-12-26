@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod engine;
 pub mod engine_commands;
+pub mod export_commands;
 
 use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2, SCHEMA_V3};
 use engine::EngineLoader;
@@ -88,6 +89,8 @@ pub fn run() {
             engine_commands::update_chapter_options,
             engine_commands::get_playback_state,
             engine_commands::save_playback_state,
+            export_commands::export_chapter_audio,
+            export_commands::export_book_audio,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lips");

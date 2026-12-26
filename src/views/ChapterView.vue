@@ -18,6 +18,8 @@ import {
   ChevronDown,
   ChevronUp,
   Mic,
+  FileDown,
+  Library,
 } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { useEnginesStore } from '@/stores/engines'
@@ -36,6 +38,9 @@ const player = usePlayerStore()
 
 const chapterId = computed(() => String(route.params.id))
 const chapter = ref<Chapter | null>(null)
+const bookId = computed(() => chapter.value?.bookId ?? '')
+const exporting = ref<string | null>(null)
+const exportResult = ref<string | null>(null)
 const segments = ref<Segment[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
@@ -196,6 +201,58 @@ async function applyOptionsToChapter() {
     error.value = String(e)
   } finally {
     applying.value = false
+  }
+}
+
+interface ExportResult {
+  path: string
+  bytes: number
+  durationMs: number
+  segments: number
+}
+
+async function dataDir(): Promise<string> {
+  return call<string>('app_data_dir')
+}
+
+async function exportChapter(format: 'mp3' | 'wav') {
+  if (exporting.value || !isTauri()) return
+  exporting.value = format
+  error.value = null
+  exportResult.value = null
+  try {
+    const dir = await dataDir()
+    const result = await call<ExportResult>('export_chapter_audio', {
+      dataDir: dir,
+      chapterId: chapterId.value,
+      format,
+    })
+    exportResult.value = `Exported ${result.segments} paragraphs → ${result.path}`
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    exporting.value = null
+  }
+}
+
+async function exportBook(format: 'mp3' | 'wav') {
+  if (exporting.value || !bookId.value) return
+  exporting.value = `book-${format}`
+  error.value = null
+  exportResult.value = null
+  try {
+    const dir = await dataDir()
+    const results = await call<ExportResult[]>('export_book_audio', {
+      dataDir: dir,
+      bookId: bookId.value,
+      format,
+    })
+    const folder = (results[0]?.path ?? '').replace(/[\\/][^\\/]+$/, '')
+    exportResult.value = `Exported ${results.length} chapter(s) → ${folder}`
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    exporting.value = null
   }
 }
 
@@ -447,6 +504,31 @@ watch(
         </div>
       </div>
 
+      <div class="flex items-center gap-1.5">
+        <button
+          class="press flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold text-text hover:bg-marmalade/15"
+          title="Save this chapter as one audio file"
+          @click="exportChapter('mp3')"
+        >
+          <FileDown :size="13" /> Export MP3
+        </button>
+        <button
+          class="press flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold text-text hover:bg-marmalade/15"
+          title="Save this chapter as one WAV file"
+          @click="exportChapter('wav')"
+        >
+          <FileDown :size="13" /> WAV
+        </button>
+        <button
+          v-if="bookId"
+          class="press flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold text-text hover:bg-marmalade/15"
+          title="Export every chapter of this book that has audio"
+          @click="exportBook('mp3')"
+        >
+          <Library :size="13" /> Whole book
+        </button>
+      </div>
+
       <button
         v-if="hasStaleAudio"
         class="press flex items-center gap-1.5 rounded-full bg-danger/10 px-3.5 py-2 text-xs font-semibold text-danger hover:bg-danger/20 disabled:opacity-50"
@@ -473,6 +555,13 @@ watch(
         <div class="h-full rounded-full bg-marmalade transition-all" :style="{ width: `${percentDone}%` }" />
       </div>
       <span class="tabular-nums">{{ progressLabel }} · {{ percentDone }}%</span>
+    </div>
+
+    <div
+      v-if="exportResult"
+      class="mt-4 rounded-2xl border border-success/40 bg-success/10 p-3 text-sm text-success"
+    >
+      {{ exportResult }}
     </div>
 
     <div

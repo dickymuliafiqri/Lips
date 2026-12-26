@@ -30,3 +30,4 @@ tokio = { version = "1", features = ["fs", "io-util", "sync"] }
 sha2 = "0.10"
 base64 = "0.22"
 espeak-ng = "0.4.0"
+mp3lame-encoder = "0.3.0"
