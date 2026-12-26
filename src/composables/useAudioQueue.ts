@@ -25,7 +25,10 @@ export function useAudioPlayer(ownElement = true) {
       el.load()
       return
     }
-    const src = convertFileSrc(track.audioFile)
+    const base = convertFileSrc(track.audioFile)
+    // The asset URL is the same for a re-rendered paragraph; the query string
+    // forces the webview to drop the old decoded audio.
+    const src = track.updatedAt ? `${base}?v=${track.updatedAt}` : base
     if (el.src !== src) {
       el.src = src
       el.load()
@@ -39,7 +42,7 @@ export function useAudioPlayer(ownElement = true) {
   }
 
   watch(
-    () => player.current?.audioFile,
+    () => (player.current ? `${player.current.audioFile}|${player.current.updatedAt}` : ''),
     () => syncSource(),
   )
 

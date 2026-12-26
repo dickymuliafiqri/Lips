@@ -47,6 +47,18 @@ const selectedEngineId = ref<string>('')
 const selectedEffort = ref<SegmentEffort>('medium')
 const applying = ref(false)
 const expanded = reactive<Record<string, boolean>>({})
+/** Set once the user changes the picker; stops automatic re-sync from data. */
+const selectionTouched = ref(false)
+
+function chooseEngine(id: string) {
+  selectedEngineId.value = id
+  selectionTouched.value = true
+}
+
+function chooseEffort(effort: SegmentEffort) {
+  selectedEffort.value = effort
+  selectionTouched.value = true
+}
 
 const EFFORTS: { value: SegmentEffort; label: string; hint: string }[] = [
   { value: 'low', label: 'Low', hint: 'Steadiest, least expressive' },
@@ -130,6 +142,10 @@ function syncSelectionFromSegments() {
   selectedEffort.value = ready?.effort ?? 'medium'
 }
 
+function resetSelectionSync() {
+  selectionTouched.value = false
+}
+
 async function load() {
   if (!isTauri()) {
     loading.value = false
@@ -141,7 +157,9 @@ async function load() {
     chapter.value = await store.getChapter(chapterId.value)
     segments.value = await store.listSegments(chapterId.value)
     generation.setSegments(segments.value)
-    syncSelectionFromSegments()
+    // Only derive the picker values from the data on first load; after that the
+    // user's own choice in the picker must survive reloads and regeneration.
+    if (!selectionTouched.value) syncSelectionFromSegments()
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -149,9 +167,14 @@ async function load() {
   }
 }
 
+/**
+ * Applies the picked engine/effort to every paragraph and starts generating
+ * right away. The picker keeps the user's choice (no reload of the selection).
+ */
 async function applyOptionsToChapter() {
   if (generation.running || segments.value.length === 0) return
   applying.value = true
+  error.value = null
   try {
     await call<number>('update_chapter_options', {
       chapterId: chapterId.value,
@@ -159,8 +182,16 @@ async function applyOptionsToChapter() {
       voiceId: null,
       effort: selectedEffort.value,
     })
-    await load()
-    await cacheAudioPaths()
+    // Forget cached audio for paragraphs that are about to be re-rendered.
+    audioFiles.value = {}
+    for (const segment of segments.value) {
+      segment.status = 'pending'
+      segment.engineId = selectedEngineId.value || null
+      segment.effort = selectedEffort.value
+      segment.durationMs = null
+      segment.audioPath = null
+    }
+    await startGeneration(true)
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -168,8 +199,9 @@ async function applyOptionsToChapter() {
   }
 }
 
-async function startGeneration() {
-  if (!canGenerate.value) return
+async function startGeneration(force = false) {
+  if (!force && !canGenerate.value) return
+  if (generation.running) return
   error.value = null
   await generation.start(chapterId.value, segments.value)
   await cacheAudioPaths()
@@ -235,14 +267,16 @@ async function cacheAudioPaths() {
 }
 
 function playSegment(segment: Segment) {
-  const file = audioFiles.value[segment.id]
-  if (!file) return
-  player.fromSegments(segments.value, audioFiles.value)
-  const index = player.queue.findIndex((t) => t.segmentId === segment.id)
-  if (index >= 0) {
-    player.playAt(index)
-    expanded[segment.id] = true
-  }
+  void cacheAudioPaths().then(() => {
+    const file = audioFiles.value[segment.id]
+    if (!file) return
+    player.fromSegments(segments.value, audioFiles.value)
+    const index = player.queue.findIndex((t) => t.segmentId === segment.id)
+    if (index >= 0) {
+      player.playAt(index)
+      expanded[segment.id] = true
+    }
+  })
 }
 
 /** Plays the whole chapter from the first ready paragraph. */
@@ -294,12 +328,18 @@ onMounted(async () => {
 watch(chapterId, async () => {
   audioFiles.value = {}
   for (const key of Object.keys(expanded)) delete expanded[key]
+  resetSelectionSync()
   await load()
   await cacheAudioPaths()
 })
 watch(
   () => segments.value.map((s) => `${s.id}:${s.status}`).join(','),
   () => {
+    // A re-rendered paragraph gets a new file at the same path; drop the
+    // cached entries so the next play resolves and loads the fresh audio.
+    for (const segment of segments.value) {
+      if (segment.status !== 'done') delete audioFiles.value[segment.id]
+    }
     void cacheAudioPaths()
   },
 )
@@ -341,7 +381,7 @@ watch(
           <Square :size="14" /> Stop
         </button>
         <div class="group relative">
-          <button class="btn-primary press" :disabled="!canGenerate" @click="startGeneration">
+          <button class="btn-primary press" :disabled="!canGenerate" @click="startGeneration()">
             <Loader2 v-if="generation.running" :size="17" class="animate-spin" />
             <Pause v-else-if="allDone" :size="17" />
             <Play v-else :size="17" />
@@ -372,9 +412,10 @@ watch(
           <Mic :size="12" /> Voice engine
         </span>
         <select
-          v-model="selectedEngineId"
+          :value="selectedEngineId"
           class="field !py-2"
           :disabled="generation.running || engines.installed.length === 0"
+          @change="chooseEngine(($event.target as HTMLSelectElement).value)"
         >
           <option v-if="engines.installed.length === 0" value="">No engine installed</option>
           <option v-for="engine in engines.installed" :key="engine.id" :value="engine.id">
@@ -399,7 +440,7 @@ watch(
                 : 'text-text-muted hover:text-text'
             "
             :disabled="generation.running"
-            @click="selectedEffort = e.value"
+            @click="chooseEffort(e.value)"
           >
             {{ e.label }}
           </button>
