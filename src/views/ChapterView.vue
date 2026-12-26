@@ -651,20 +651,26 @@ watch(
     </section>
 
     <div class="mt-4 flex items-center gap-3 text-xs text-text-muted">
-      <button
-        class="press flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold"
-        :class="followEnabled ? 'bg-marmalade text-accent-contrast' : 'bg-surface-2 text-text-muted hover:text-text'"
-        :aria-pressed="followEnabled"
-        title="Scroll the page to follow the paragraph being read"
-        @click="toggleFollow"
-      >
-        <Crosshair :size="12" /> Follow {{ followEnabled ? 'on' : 'off' }}
-      </button>
       <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2">
         <div class="h-full rounded-full bg-marmalade transition-all" :style="{ width: `${percentDone}%` }" />
       </div>
       <span class="tabular-nums">{{ progressLabel }} · {{ percentDone }}%</span>
     </div>
+
+    <!-- Floating follow toggle: always reachable without scrolling up -->
+    <button
+      class="press fixed bottom-36 right-4 z-20 flex items-center gap-1.5 rounded-full px-3.5 py-2.5 text-xs font-semibold shadow-lg md:bottom-24 md:right-6"
+      :class="
+        followEnabled
+          ? 'bg-marmalade text-accent-contrast'
+          : 'bg-surface text-text-muted border border-border hover:text-text'
+      "
+      :aria-pressed="followEnabled"
+      title="Scroll the page to follow the paragraph being read"
+      @click="toggleFollow"
+    >
+      <Crosshair :size="14" /> Follow {{ followEnabled ? 'on' : 'off' }}
+    </button>
 
     <div
       v-if="exportResult"
