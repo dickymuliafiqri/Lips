@@ -10,9 +10,4 @@ Thumbs.db
 .idea/
 .vscode/
 *.log
-app/gen/
 src-tauri/gen/
-
-# Tauri generated
-src-tauri/gen/
-

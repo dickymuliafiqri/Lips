@@ -6,10 +6,16 @@ Text in (paste or `.txt`) → split into paragraph segments → TTS (Rust native
 
 ## Layout
 
+Standard Tauri layout: frontend at the project root, Rust backend in `src-tauri/`.
+
 ```
 Lips/
-  app/          Vue 3 SPA (Vite + TypeScript, Tailwind v4, Pinia, Vue Router)
-  src-tauri/    Rust core (Tauri 2, SQLite via tauri-plugin-sql + rusqlite, commands)
+  src/            Vue 3 SPA source (Vite + TypeScript, Tailwind v4, Pinia, Vue Router)
+  public/
+  index.html
+  package.json
+  vite.config.ts
+  src-tauri/      Rust core (Tauri 2, SQLite via tauri-plugin-sql + rusqlite, commands)
 ```
 
 ## Requirements
@@ -20,18 +26,16 @@ Lips/
 ## Run (dev)
 
 ```bash
-cd app
 pnpm install
 pnpm tauri dev
 ```
 
-The first `cargo` build takes a while. The Rust crate lives in `../src-tauri` and is built by the Tauri CLI.
+Run from the project root (the folder that contains `src-tauri/`). The first `cargo` build takes a while.
 
 ## Build frontend only
 
 ```bash
-cd app
-pnpm build        # outputs app/dist
+pnpm build        # outputs dist/
 ```
 
 ## Check the Rust side

@@ -148,38 +148,46 @@ Sumber model: Hugging Face (`rhasspy/piper-voices`, `onnx-community/Kokoro-82M-v
 
 ## 6. Struktur Project
 
+Layout standar Tauri: frontend di root project, backend Rust di `src-tauri/`.
+
 ```
 Lips/
+  src/                  Vue 3 SPA source (Vite)
+  public/
+  index.html
+  package.json          script frontend + tauri CLI
+  vite.config.ts        dev server port 1420, outDir dist
   src-tauri/            Rust core (commands, db, engine adapters, storage)
-    src/engine/        trait + piper.rs + kokoro.rs + pocket.rs
-  app/                   Vue 3 SPA (Vite)
+    tauri.conf.json     frontendDist: "../dist"
+    src/engine/         trait + piper.rs + kokoro.rs (+ pocket.rs)
   docs/                  PLAN.md, schema, engine contract
   models/               (runtime, di app data dir, bukan di repo)
 ```
 
+Kenapa begini: Tauri CLI mencari `tauri.conf.json` di `src-tauri/` relatif terhadap folder tempat perintah dijalankan, dan `frontendDist` relatif terhadap `src-tauri/`. `pnpm tauri dev` dijalankan dari root project (folder yang berisi `package.json` dan `src-tauri/`).
+
 Struktur Vue:
 
 ```
-app/
-  src/
-    main.ts              createApp + router + pinia
-    App.vue              shell: bottom nav (mobile) / sidebar (desktop)
-    router/index.ts
-    views/
-      LibraryView.vue       Daftar buku
-      BookView.vue          Daftar chapter
-      ChapterView.vue       Editor teks, daftar segmen, tombol generate
-      PlayerView.vue        Full player
-      ModelsView.vue        Engine & voice manager
-      SettingsView.vue
-    components/
-      import/              PasteTextSheet, ImportTxtButton
-      player/              MiniPlayer, SegmentList, SpeedControl
-      models/              EngineCard, VoicePicker, DownloadProgress
-      common/
-    stores/               player.ts, generation.ts, library.ts
-    composables/          useDb.ts, useEngine.ts, useAudioQueue.ts
-    lib/                   tauri.ts, text.ts (chunking), format.ts
+src/
+  main.ts              createApp + router + pinia
+  App.vue              shell: bottom nav (mobile) / sidebar (desktop)
+  router/index.ts
+  views/
+    LibraryView.vue       Daftar buku
+    BookView.vue          Daftar chapter
+    ChapterView.vue       Editor teks, daftar segmen, tombol generate
+    PlayerView.vue        Full player
+    ModelsView.vue        Engine & voice manager
+    SettingsView.vue
+  components/
+    import/              PasteTextSheet, ImportTxtButton
+    player/              MiniPlayer, SegmentList, SpeedControl
+    models/              EngineCard, VoicePicker, DownloadProgress
+    common/
+  stores/               player.ts, generation.ts, library.ts
+  composables/          useDb.ts, useEngine.ts, useAudioQueue.ts
+  lib/                   tauri.ts, text.ts (chunking), format.ts
 ```
 
 ## 7. Skema Database (SQLite)
