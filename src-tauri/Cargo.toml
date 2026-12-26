@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Lips - local audiobook TTS generator"
 authors = ["Lips contributors"]
 edition = "2021"
-rust-version = "1.94"
+rust-version = "1.95"
 
 [lib]
 name = "lips_lib"
@@ -31,3 +31,4 @@ sha2 = "0.10"
 base64 = "0.22"
 espeak-ng = "0.4.0"
 mp3lame-encoder = "0.3.0"
+voxalign = "0.4.0"

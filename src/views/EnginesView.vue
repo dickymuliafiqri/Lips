@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Check, Download, Play, Trash2, X, Star, Loader2, ChevronDown, Languages } from 'lucide-vue-next'
+import { Check, Download, Play, Trash2, X, Star, Loader2, ChevronDown, Languages, Type } from 'lucide-vue-next'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useEnginesStore } from '@/stores/engines'
 import { formatBytes } from '@/lib/format'
-import { isTauri } from '@/lib/tauri'
+import { call, isTauri } from '@/lib/tauri'
 
 const router = useRouter()
 const engines = useEnginesStore()
@@ -13,9 +14,61 @@ const selectedLang = ref<string>('all')
 const expanded = ref<Record<string, boolean>>({})
 const showOthers = ref(false)
 
+const alignerStatus = ref<{ id: string; installed: boolean; languages: string[]; name: string; repo: string }>({
+  id: 'mms-300m',
+  installed: false,
+  languages: ['id', 'en'],
+  name: 'MMS-300M word aligner',
+  repo: 'AxonPod/voxalign-mms-300m',
+})
+const downloading = ref(false)
+const alignerProgress = ref<{ downloaded: number; total: number } | null>(null)
+let unlistenAligner: UnlistenFn | null = null
+
+async function loadAligner() {
+  if (!isTauri()) return
+  try {
+    alignerStatus.value = await call('get_aligner_status')
+  } catch (e) {
+    engines.error = String(e)
+  }
+}
+
+async function downloadAligner() {
+  if (downloading.value) return
+  downloading.value = true
+  alignerProgress.value = { downloaded: 0, total: 0 }
+  try {
+    if (!unlistenAligner) {
+      unlistenAligner = await listen<{ downloaded: number; total: number }>(
+        'aligner-download-progress',
+        (event) => {
+          alignerProgress.value = event.payload
+        },
+      )
+    }
+    alignerStatus.value = await call('download_aligner')
+  } catch (e) {
+    engines.error = String(e)
+  } finally {
+    downloading.value = false
+    alignerProgress.value = null
+  }
+}
+
+async function cancelAligner() {
+  await call('cancel_aligner_download')
+}
+
 onMounted(async () => {
   await engines.loadAll()
   await engines.attachListeners()
+  await loadAligner()
+})
+
+onBeforeUnmount(() => {
+  unlistenAligner?.()
+  unlistenAligner = null
 })
 
 const languageOptions = computed(() => {
@@ -45,6 +98,11 @@ const filteredCatalog = computed(() => [...recommended.value, ...others.value])
 const installedCount = computed(() => engines.installed.length)
 
 function percent(engineId: string) {
+  if (engineId === 'aligner') {
+    const p = alignerProgress.value
+    if (!p || !p.total) return 0
+    return Math.min(100, Math.round((p.downloaded / p.total) * 100))
+  }
   const p = engines.downloads[engineId]
   if (!p || !p.total) return 0
   return Math.min(100, Math.round((p.downloaded / p.total) * 100))
@@ -92,6 +150,39 @@ async function handleSetDefault(engineId: string) {
       </div>
       <button class="btn-ghost press !py-2 !text-xs" @click="router.push('/setup')">Setup wizard</button>
     </header>
+
+    <!-- Word aligner (karaoke word timings) -->
+    <section class="card mt-5 flex flex-wrap items-center gap-3 p-4">
+      <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-marmalade/15 text-marmalade-600">
+        <Type :size="18" :stroke-width="1.8" />
+      </div>
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="text-sm font-semibold">Word aligner</h2>
+          <span v-if="alignerStatus.installed" class="chip chip-success">Installed</span>
+          <span v-else-if="downloading" class="chip chip-accent">{{ percent('aligner') }}%</span>
+          <span v-else class="chip chip-muted">Not installed</span>
+        </div>
+        <p class="mt-0.5 text-xs text-text-muted">
+          Optional. Adds word-level timings so the karaoke highlight lands on the exact word being read.
+          {{ alignerStatus.name }} · {{ alignerStatus.languages.join(', ').toUpperCase() }}
+        </p>
+      </div>
+      <button
+        v-if="!alignerStatus.installed && !downloading"
+        class="btn-primary press !px-3 !py-1.5 !text-xs"
+        @click="downloadAligner"
+      >
+        <Download :size="13" /> Install aligner
+      </button>
+      <button
+        v-else-if="downloading"
+        class="press flex h-8 items-center gap-1 rounded-full bg-surface-2 px-3 text-xs font-semibold text-text-muted hover:bg-danger/10 hover:text-danger"
+        @click="cancelAligner"
+      >
+        <X :size="13" /> Cancel
+      </button>
+    </section>
 
     <!-- Language selector -->
     <div class="mt-5 flex flex-wrap gap-1.5" role="tablist" aria-label="Filter engines by language">

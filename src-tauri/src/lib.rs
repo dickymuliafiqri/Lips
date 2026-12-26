@@ -1,3 +1,4 @@
+pub mod aligner;
 pub mod commands;
 pub mod engine;
 pub mod engine_commands;
@@ -68,6 +69,7 @@ pub fn run() {
                 .map_err(|e| format!("asset scope: {e}"))?;
             app.manage(Db(std::sync::Mutex::new(conn)));
             app.manage(commands::GenerationGate::default());
+            app.manage(aligner::AlignerState::default());
             app.manage(EngineLoader::new(engine::EngineRegistry::builtin()));
             app.manage(engine_commands::DownloadState::default());
             Ok(())
@@ -95,6 +97,7 @@ pub fn run() {
             engine_commands::synth_segment,
             engine_commands::set_segment_status,
             engine_commands::get_segment_effort,
+            engine_commands::get_segment_words,
             engine_commands::read_segment_audio,
             engine_commands::segment_audio_path,
             engine_commands::get_setting,
@@ -108,6 +111,11 @@ pub fn run() {
             engine_commands::save_playback_state,
             export_commands::export_chapter_audio,
             export_commands::export_book_audio,
+            aligner::get_aligner_status,
+            aligner::download_aligner,
+            aligner::cancel_aligner_download,
+            aligner::align_segment,
+            aligner::align_chapter,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lips");

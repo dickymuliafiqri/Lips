@@ -493,6 +493,15 @@ fn load_segment(conn: &Connection, segment_id: &str) -> CmdResult<SegmentRow> {
 }
 
 #[tauri::command]
+pub async fn get_segment_words(app: tauri::AppHandle, segment_id: String) -> CmdResult<Option<String>> {
+    let conn = open_worker_db(&app)?;
+    let words: Option<String> = conn
+        .query_row("SELECT words_json FROM segments WHERE id = ?1", [&segment_id], |r| r.get(0))
+        .map_err(|e| format!("segment {segment_id}: {e}"))?;
+    Ok(words.filter(|w| !w.is_empty()))
+}
+
+#[tauri::command]
 pub async fn get_segment_effort(app: tauri::AppHandle, segment_id: String) -> CmdResult<String> {
     let conn = open_worker_db(&app)?;
     let effort: String = conn
@@ -825,6 +834,7 @@ pub async fn generate_chapter(
     app: tauri::AppHandle,
     loader: State<'_, EngineLoader>,
     gate: State<'_, GenerationGate>,
+    aligner_state: State<'_, crate::aligner::AlignerState>,
     chapter_id: String,
     engine_id: Option<String>,
     effort: Option<String>,
@@ -906,6 +916,27 @@ pub async fn generate_chapter(
             );
 
             let done = synth_one(&app, &loader, &conn, &segment_id)?;
+
+            // Optional word-timing alignment right after synthesis.
+            if done.status == "done" {
+                if let Ok(dir) = app_data(&app) {
+                    if let Some(words) = crate::aligner::maybe_auto_align(
+                        &aligner_state,
+                        &dir,
+                        &conn,
+                        &segment_id,
+                    ) {
+                        let _ = app.emit(
+                            "segment-aligned",
+                            serde_json::json!({
+                                "segmentId": segment_id,
+                                "chapterId": chapter_id,
+                                "words": words
+                            }),
+                        );
+                    }
+                }
+            }
 
             // Increment retry count on failure for diagnostics.
             if done.status == "error" {

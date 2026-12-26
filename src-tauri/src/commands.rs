@@ -85,6 +85,8 @@ pub struct Segment {
     pub effort: String,
     pub error_msg: Option<String>,
     pub updated_at: i64,
+    /// Optional word timings for karaoke highlighting (raw JSON from the DB).
+    pub words_json: Option<String>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -666,7 +668,7 @@ pub async fn list_segments(db: State<'_, Db>, chapter_id: String) -> CmdResult<V
     let mut stmt = conn
         .prepare(
             "SELECT id, chapter_id, idx, text, status, audio_path, duration_ms, engine_id,
-                    voice_id, speed, error_msg, updated_at, effort
+                    voice_id, speed, error_msg, updated_at, effort, words_json
              FROM segments WHERE chapter_id = ?1 ORDER BY idx ASC",
         )
         .map_err(|e| e.to_string())?;
@@ -686,6 +688,7 @@ pub async fn list_segments(db: State<'_, Db>, chapter_id: String) -> CmdResult<V
                 error_msg: r.get(10)?,
                 updated_at: r.get(11)?,
                 effort: r.get(12)?,
+                words_json: r.get(13)?,
             })
         })
         .map_err(|e| e.to_string())?;

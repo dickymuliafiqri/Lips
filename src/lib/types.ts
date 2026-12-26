@@ -46,6 +46,7 @@ export interface Segment {
   effort: SegmentEffort
   errorMsg: string | null
   updatedAt: number
+  wordsJson?: string | null
   words?: { startMs: number; endMs: number; text: string }[] | null
 }
 
