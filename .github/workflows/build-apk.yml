@@ -124,8 +124,10 @@ jobs:
           # C dependencies (sqlite, lame, zstd, ...) must be position independent
           # for the x86_64 Android link; armv7 is skipped because ort-sys has
           # no prebuilt ONNX Runtime for armv7-linux-androideabi.
-          CFLAGS: -fPIC
-          CXXFLAGS: -fPIC
+          CFLAGS_aarch64_linux_android: -fPIC
+          CXXFLAGS_aarch64_linux_android: -fPIC
+          CFLAGS_x86_64_linux_android: -fPIC
+          CXXFLAGS_x86_64_linux_android: -fPIC
         run: pnpm tauri android build --apk --split-per-abi --target aarch64 x86_64 --ci
 
       - name: Verify signatures
