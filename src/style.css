@@ -174,7 +174,6 @@ body {
   font-size: 0.875rem;
   font-weight: 700;
   padding: 0.65rem 1.15rem;
-  box-shadow: 0 1px 0 0 color-mix(in srgb, var(--accent) 60%, #000);
 }
 
 .btn-primary:hover:not(:disabled) {

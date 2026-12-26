@@ -165,7 +165,7 @@ async function submitImport() {
             : 'Paste a chapter or load a .txt file. Lips splits it into paragraphs and reads them aloud, one by one.'
         }}
       </p>
-      <button v-if="!store.search" class="btn-primary press mt-6" @click="openImport()">
+      <button v-if="!store.search" class="press mt-6 inline-flex items-center justify-center gap-2 rounded-full bg-marmalade px-5 py-2.5 text-sm font-bold text-accent-contrast" @click="openImport()">
         <Plus :size="16" :stroke-width="2.4" /> Import your first chapter
       </button>
     </div>
