@@ -233,34 +233,25 @@ async fn download_engine_inner(
     let _ = std::fs::remove_dir_all(&temp_dir);
     std::fs::create_dir_all(&temp_dir).map_err(|e| format!("create temp dir: {e}"))?;
 
-    let model_name = CatalogEngine::file_name(engine.model_path);
-    let config_name = CatalogEngine::file_name(engine.config_path);
-    let model_tmp = temp_dir.join(model_name);
-    let config_tmp = temp_dir.join(config_name);
-
     let result = async {
-        let model_bytes = download_file(
-            app,
-            engine.id,
-            "model",
-            &engine.model_url(),
-            &model_tmp,
-            &cancel,
-            0,
-            engine.approx_size,
-        )
-        .await?;
-        download_file(
-            app,
-            engine.id,
-            "config",
-            &engine.config_url(),
-            &config_tmp,
-            &cancel,
-            model_bytes,
-            engine.approx_size,
-        )
-        .await?;
+        let plan = engine.download_plan();
+        let mut base = 0u64;
+        for (repo_path, file_name, label) in plan {
+            let tmp = temp_dir.join(file_name);
+            let url = engine.extra_url(repo_path);
+            let written = download_file(
+                app,
+                engine.id,
+                label,
+                &url,
+                &tmp,
+                &cancel,
+                base,
+                engine.approx_size,
+            )
+            .await?;
+            base += written;
+        }
         Ok::<(), String>(())
     }
     .await;
@@ -280,19 +271,18 @@ async fn download_engine_inner(
     }
 
     // Verify sizes before moving into place.
-    let model_len = std::fs::metadata(&model_tmp).map_err(|e| e.to_string())?.len();
-    let config_len = std::fs::metadata(&config_tmp).map_err(|e| e.to_string())?.len();
-    if model_len == 0 || config_len == 0 {
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        return Err("downloaded file is empty".into());
-    }
-
     std::fs::create_dir_all(&final_dir).map_err(|e| format!("create engine dir: {e}"))?;
-    for (src, name) in [(&model_tmp, model_name), (&config_tmp, config_name)] {
+    for (repo_path, name, _) in engine.download_plan() {
+        let tmp = temp_dir.join(name);
+        let len = std::fs::metadata(&tmp).map_err(|e| e.to_string())?.len();
+        if len == 0 {
+            let _ = std::fs::remove_dir_all(&temp_dir);
+            return Err(format!("downloaded file is empty: {repo_path}"));
+        }
         let dest = final_dir.join(name);
         let _ = std::fs::remove_file(&dest);
-        std::fs::rename(src, &dest)
-            .or_else(|_| std::fs::copy(src, &dest).map(|_| ()))
+        std::fs::rename(&tmp, &dest)
+            .or_else(|_| std::fs::copy(&tmp, &dest).map(|_| ()))
             .map_err(|e| format!("move {}: {e}", dest.display()))?;
     }
     let _ = std::fs::remove_dir_all(&temp_dir);
@@ -301,7 +291,14 @@ async fn download_engine_inner(
     manifest.write(&final_dir)?;
 
     // Validate the config parses before registering the engine.
-    crate::engine::manifest::PiperConfig::read(&manifest.config_path(&final_dir))?;
+    match engine.family {
+        "supertonic" => {
+            crate::engine::supertonic::SupertonicConfig::read(&manifest.config_path(&final_dir))?;
+        }
+        _ => {
+            crate::engine::manifest::PiperConfig::read(&manifest.config_path(&final_dir))?;
+        }
+    }
 
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     let has_default: i64 = conn

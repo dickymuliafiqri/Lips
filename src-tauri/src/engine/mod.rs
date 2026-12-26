@@ -7,6 +7,7 @@ pub mod manifest;
 pub mod phonemize;
 pub mod piper;
 pub mod store;
+pub mod supertonic;
 
 use std::{
     path::{Path, PathBuf},
@@ -129,6 +130,7 @@ impl EngineRegistry {
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         registry.register("piper", piper::PiperEngine::create);
+        registry.register("supertonic", supertonic::SupertonicEngine::create);
         registry
     }
 
@@ -265,6 +267,7 @@ mod tests {
     fn registry_reports_supported_families() {
         let registry = EngineRegistry::builtin();
         assert!(registry.supports("piper"));
+        assert!(registry.supports("supertonic"));
         assert!(!registry.supports("kokoro"));
     }
 
