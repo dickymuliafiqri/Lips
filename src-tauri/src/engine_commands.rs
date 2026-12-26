@@ -492,6 +492,15 @@ fn load_segment(conn: &Connection, segment_id: &str) -> CmdResult<SegmentRow> {
     .map_err(|e| format!("segment {segment_id}: {e}"))
 }
 
+#[tauri::command]
+pub async fn get_segment_effort(app: tauri::AppHandle, segment_id: String) -> CmdResult<String> {
+    let conn = open_worker_db(&app)?;
+    let effort: String = conn
+        .query_row("SELECT effort FROM segments WHERE id = ?1", [&segment_id], |r| r.get(0))
+        .map_err(|e| format!("segment {segment_id}: {e}"))?;
+    Ok(effort)
+}
+
 fn pick_voice(manifest: &EngineManifest, voice_id: Option<&str>) -> String {
     if let Some(v) = voice_id {
         if manifest.voices.iter().any(|voice| voice.id == v) {
@@ -817,7 +826,14 @@ pub async fn generate_chapter(
     loader: State<'_, EngineLoader>,
     gate: State<'_, GenerationGate>,
     chapter_id: String,
+    engine_id: Option<String>,
+    effort: Option<String>,
 ) -> CmdResult<Vec<SegmentDone>> {
+    if let Some(effort) = &effort {
+        if !matches!(effort.as_str(), "low" | "medium" | "high") {
+            return Err(format!("invalid effort: {effort}"));
+        }
+    }
     {
         let mut running = gate.0.lock().map_err(|e| e.to_string())?;
         if running.is_some() {
@@ -828,6 +844,15 @@ pub async fn generate_chapter(
 
     let result = (|| -> CmdResult<Vec<SegmentDone>> {
         let conn = open_worker_db(&app)?;
+        // The picker is the source of truth for paragraphs still to be made:
+        // without this, Generate would keep using the old per-segment values.
+        conn.execute(
+            "UPDATE segments SET engine_id = COALESCE(?1, engine_id),
+                    effort = COALESCE(?2, effort), updated_at = ?3
+             WHERE chapter_id = ?4 AND status != 'done'",
+            rusqlite::params![engine_id, effort, chrono::Utc::now().timestamp_millis(), chapter_id],
+        )
+        .map_err(|e| e.to_string())?;
         let total: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM segments WHERE chapter_id = ?1",

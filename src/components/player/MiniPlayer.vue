@@ -1,35 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { Pause, Play, SkipBack, SkipForward, X, Gauge } from 'lucide-vue-next'
+import { Pause, Play, SkipBack, SkipForward, X } from 'lucide-vue-next'
 import { truncate } from '@/lib/text'
 import { formatDuration } from '@/lib/format'
 import { usePlayerStore } from '@/stores/player'
 import { useAudioPlayer } from '@/composables/useAudioQueue'
 
 const player = usePlayerStore()
-const { bind, seek, onTimeUpdate, onLoadedMetadata, onEnded } = useAudioPlayer()
+const { bind, onTimeUpdate, onLoadedMetadata, onEnded } = useAudioPlayer()
 
-const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2]
-
-function seekTo(event: Event) {
-  const el = event.target as HTMLInputElement
-  seek(Number(el.value))
-}
-
-const totalDuration = computed(
-  () => player.duration || (player.current?.durationMs ? player.current.durationMs / 1000 : 0),
-)
-
-const progressPercent = computed(() => {
-  const d = totalDuration.value
-  return d > 0 ? Math.min(100, (player.currentTime / d) * 100) : 0
-})
-
-function cycleSpeed() {
-  const idx = SPEEDS.findIndex((s) => s >= player.speed)
-  const next = idx >= 0 && SPEEDS[idx] !== player.speed ? SPEEDS[idx] : SPEEDS[(idx + 1) % SPEEDS.length] ?? 1
-  player.setSpeed(next)
-}
 </script>
 
 <template>
@@ -60,30 +38,18 @@ function cycleSpeed() {
             {{ truncate(player.current.text, 80) }}
           </span>
           <span class="shrink-0 tabular-nums">
-            {{ formatDuration(player.currentTime * 1000) }} / {{ formatDuration(totalDuration * 1000) }}
+            {{ formatDuration(player.currentTime * 1000) }} / {{ formatDuration(player.current.durationMs) }}
           </span>
         </div>
-        <input
-          type="range"
-          min="0"
-          :max="totalDuration || 1"
-          step="0.1"
-          :value="player.currentTime"
-          class="mt-1 h-1 w-full cursor-pointer accent-[var(--accent)]"
-          aria-label="Seek"
-          @input="seekTo"
-        />
+        <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-surface-2">
+          <div
+            class="h-full rounded-full bg-marmalade transition-[width] duration-150"
+            :style="{ width: `${player.progressPercent}%` }"
+          />
+        </div>
       </div>
 
       <div class="flex shrink-0 items-center gap-0.5">
-        <button
-          class="press flex items-center gap-1 rounded-full px-2 py-1.5 text-[11px] font-semibold text-text-muted hover:bg-surface-2"
-          title="Playback speed"
-          @click="cycleSpeed"
-        >
-          <Gauge :size="14" :stroke-width="1.8" />
-          {{ player.speed }}×
-        </button>
         <button
           class="press rounded-full p-2 text-text-muted hover:bg-surface-2 disabled:opacity-40"
           :disabled="!player.hasPrev"
@@ -108,10 +74,6 @@ function cycleSpeed() {
           <X :size="17" :stroke-width="1.8" />
         </button>
       </div>
-    </div>
-
-    <div class="h-0.5 w-full bg-surface-2">
-      <div class="h-full bg-marmalade transition-all" :style="{ width: `${progressPercent}%` }" />
     </div>
   </div>
 </template>

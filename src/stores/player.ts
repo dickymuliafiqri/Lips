@@ -31,6 +31,10 @@ export const usePlayerStore = defineStore('player', () => {
   const current = computed<PlayerTrack | null>(() => queue.value[index.value] ?? null)
   const hasNext = computed(() => index.value < queue.value.length - 1)
   const hasPrev = computed(() => index.value > 0)
+  const progressPercent = computed(() => {
+    const d = duration.value || (current.value?.durationMs ? current.value.durationMs / 1000 : 0)
+    return d > 0 ? Math.min(100, (currentTime.value / d) * 100) : 0
+  })
 
   function setQueue(tracks: PlayerTrack[], startAt = 0) {
     queue.value = tracks
@@ -149,6 +153,7 @@ export const usePlayerStore = defineStore('player', () => {
     current,
     hasNext,
     hasPrev,
+    progressPercent,
     setQueue,
     fromSegments,
     upsertTrack,

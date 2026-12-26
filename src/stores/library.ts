@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { call } from '@/lib/tauri'
-import type { Book, Chapter, Segment } from '@/lib/types'
+import type { Book, Chapter, Segment, Volume } from '@/lib/types'
 
 export const useLibraryStore = defineStore('library', () => {
   const books = ref<Book[]>([])
@@ -44,14 +44,40 @@ export const useLibraryStore = defineStore('library', () => {
     return call<Chapter[]>('list_chapters', { bookId })
   }
 
-  async function createChapter(bookId: string, title: string, rawText: string): Promise<Chapter> {
-    const chapter = await call<Chapter>('create_chapter', { bookId, title, rawText })
+  async function createChapter(
+    bookId: string,
+    title: string,
+    rawText: string,
+    volumeId?: string | null,
+  ): Promise<Chapter> {
+    const chapter = await call<Chapter>('create_chapter', {
+      bookId,
+      title,
+      rawText,
+      volumeId: volumeId ?? null,
+    })
     const book = books.value.find((b) => b.id === bookId)
     if (book) {
       book.chapterCount += 1
       book.updatedAt = Date.now()
     }
     return chapter
+  }
+
+  async function listVolumes(bookId: string): Promise<Volume[]> {
+    return call<Volume[]>('list_volumes', { bookId })
+  }
+
+  async function getVolume(id: string): Promise<Volume | null> {
+    return call<Volume | null>('get_volume', { id })
+  }
+
+  async function createVolume(bookId: string, title: string): Promise<Volume> {
+    return call<Volume>('create_volume', { bookId, title })
+  }
+
+  async function listVolumeChapters(volumeId: string): Promise<Chapter[]> {
+    return call<Chapter[]>('list_volume_chapters', { volumeId, bookId: null })
   }
 
   async function getChapter(id: string): Promise<Chapter | null> {
@@ -75,5 +101,9 @@ export const useLibraryStore = defineStore('library', () => {
     createChapter,
     getChapter,
     listSegments,
+    listVolumes,
+    getVolume,
+    createVolume,
+    listVolumeChapters,
   }
 })

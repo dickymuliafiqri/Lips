@@ -17,6 +17,17 @@ export interface Chapter {
   createdAt: number
   updatedAt: number
   segmentCount: number
+  volumeId: string | null
+}
+
+export interface Volume {
+  id: string
+  bookId: string
+  idx: number
+  title: string
+  createdAt: number
+  updatedAt: number
+  chapterCount: number
 }
 
 export type SegmentStatus = 'pending' | 'queued' | 'generating' | 'done' | 'error' | 'skipped'
@@ -35,6 +46,7 @@ export interface Segment {
   effort: SegmentEffort
   errorMsg: string | null
   updatedAt: number
+  words?: { startMs: number; endMs: number; text: string }[] | null
 }
 
 export type SegmentEffort = 'low' | 'medium' | 'high'

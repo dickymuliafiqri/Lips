@@ -14,9 +14,15 @@ pub const SCHEMA_V2: &str = include_str!("../migrations/v2.sql");
 /// v3 migration: per-segment effort.
 pub const SCHEMA_V3: &str = include_str!("../migrations/v3.sql");
 
+/// v4 migration: volumes above chapters.
+pub const SCHEMA_V4: &str = include_str!("../migrations/v4.sql");
+
+/// v5 migration: word timings for karaoke highlighting.
+pub const SCHEMA_V5: &str = include_str!("../migrations/v5.sql");
+
 /// One migration entry, shared by the tauri-plugin-sql migrator and the Rust
 /// fallback runner so both paths apply exactly the same SQL exactly once.
-pub const MIGRATION_VERSION: i64 = 3;
+pub const MIGRATION_VERSION: i64 = 5;
 pub const MIGRATION_DESCRIPTION: &str = "initial schema";
 
 pub struct Db(pub Mutex<Connection>);
@@ -39,6 +45,18 @@ pub struct Book {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Volume {
+    pub id: String,
+    pub book_id: String,
+    pub idx: i64,
+    pub title: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub chapter_count: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Chapter {
     pub id: String,
     pub book_id: String,
@@ -48,6 +66,7 @@ pub struct Chapter {
     pub created_at: i64,
     pub updated_at: i64,
     pub segment_count: i64,
+    pub volume_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -136,6 +155,51 @@ CREATE TABLE IF NOT EXISTS jobs (
             .unwrap_or(0);
         if has_col == 0 {
             conn.execute_batch(SCHEMA_V3).map_err(|e| format!("schema v3: {e}"))?;
+        }
+    }
+    if user_version < 4 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS volumes (
+               id         TEXT PRIMARY KEY,
+               book_id    TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+               idx        INTEGER NOT NULL,
+               title      TEXT NOT NULL DEFAULT 'Volume 1',
+               created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL,
+               UNIQUE (book_id, idx)
+             );
+             CREATE INDEX IF NOT EXISTS idx_volumes_book ON volumes(book_id, idx);",
+        )
+        .map_err(|e| format!("schema v4 volumes: {e}"))?;
+        let has_col: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('chapters') WHERE name = 'volume_id'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if has_col == 0 {
+            conn.execute_batch(
+                "ALTER TABLE chapters ADD COLUMN volume_id TEXT REFERENCES volumes(id) ON DELETE CASCADE;",
+            )
+            .map_err(|e| format!("schema v4 chapters: {e}"))?;
+        }
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_chapters_volume ON chapters(volume_id, idx);")
+            .map_err(|e| format!("schema v4 index: {e}"))?;
+    }
+    if user_version < 5 {
+        let has_col: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('segments') WHERE name = 'words_json'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if has_col == 0 {
+            conn.execute_batch(
+                "ALTER TABLE segments ADD COLUMN words_json TEXT;",
+            )
+            .map_err(|e| format!("schema v5: {e}"))?;
         }
     }
     conn.execute_batch(&format!("PRAGMA user_version = {MIGRATION_VERSION};"))
@@ -354,12 +418,141 @@ pub async fn get_book(db: State<'_, Db>, id: String) -> CmdResult<Option<Book>> 
 }
 
 #[tauri::command]
+pub async fn list_volumes(db: State<'_, Db>, book_id: String) -> CmdResult<Vec<Volume>> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT v.id, v.book_id, v.idx, v.title, v.created_at, v.updated_at,
+                    (SELECT COUNT(*) FROM chapters c WHERE c.volume_id = v.id)
+             FROM volumes v WHERE v.book_id = ?1 ORDER BY v.idx ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([book_id], |r| {
+            Ok(Volume {
+                id: r.get(0)?,
+                book_id: r.get(1)?,
+                idx: r.get(2)?,
+                title: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+                chapter_count: r.get(6)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_volume(db: State<'_, Db>, id: String) -> CmdResult<Option<Volume>> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT v.id, v.book_id, v.idx, v.title, v.created_at, v.updated_at,
+                    (SELECT COUNT(*) FROM chapters c WHERE c.volume_id = v.id)
+             FROM volumes v WHERE v.id = ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query_map([id], |r| {
+            Ok(Volume {
+                id: r.get(0)?,
+                book_id: r.get(1)?,
+                idx: r.get(2)?,
+                title: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+                chapter_count: r.get(6)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    match rows.next() {
+        Some(row) => row.map(Some).map_err(|e| e.to_string()),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub async fn create_volume(db: State<'_, Db>, book_id: String, title: String) -> CmdResult<Volume> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let id = new_id();
+    let now = now_ms();
+    let title = if title.trim().is_empty() { "Volume 1".to_string() } else { title.trim().to_string() };
+    let idx: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(idx) + 1, 0) FROM volumes WHERE book_id = ?1",
+            [&book_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO volumes (id, book_id, idx, title, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![id, book_id, idx, title, now, now],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute("UPDATE books SET updated_at = ?1 WHERE id = ?2", rusqlite::params![now, book_id])
+        .map_err(|e| e.to_string())?;
+    Ok(Volume {
+        id,
+        book_id,
+        idx,
+        title,
+        created_at: now,
+        updated_at: now,
+        chapter_count: 0,
+    })
+}
+
+/// Chapters of one volume (or of the whole book when `volume_id` is None).
+#[tauri::command]
+pub async fn list_volume_chapters(
+    db: State<'_, Db>,
+    volume_id: Option<String>,
+    book_id: Option<String>,
+) -> CmdResult<Vec<Chapter>> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let (sql, param): (&str, String) = match (volume_id, book_id) {
+        (Some(v), _) => (
+            "SELECT c.id, c.book_id, c.idx, c.title, c.raw_text, c.created_at, c.updated_at,
+                    (SELECT COUNT(*) FROM segments s WHERE s.chapter_id = c.id), c.volume_id
+             FROM chapters c WHERE c.volume_id = ?1 ORDER BY c.idx ASC",
+            v,
+        ),
+        (None, Some(b)) => (
+            "SELECT c.id, c.book_id, c.idx, c.title, c.raw_text, c.created_at, c.updated_at,
+                    (SELECT COUNT(*) FROM segments s WHERE s.chapter_id = c.id), c.volume_id
+             FROM chapters c WHERE c.book_id = ?1 ORDER BY c.idx ASC",
+            b,
+        ),
+        (None, None) => return Ok(Vec::new()),
+    };
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([param], |r| {
+            Ok(Chapter {
+                id: r.get(0)?,
+                book_id: r.get(1)?,
+                idx: r.get(2)?,
+                title: r.get(3)?,
+                raw_text: r.get(4)?,
+                created_at: r.get(5)?,
+                updated_at: r.get(6)?,
+                segment_count: r.get(7)?,
+                volume_id: r.get(8)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn list_chapters(db: State<'_, Db>, book_id: String) -> CmdResult<Vec<Chapter>> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
             "SELECT c.id, c.book_id, c.idx, c.title, c.raw_text, c.created_at, c.updated_at,
-                    (SELECT COUNT(*) FROM segments s WHERE s.chapter_id = c.id)
+                    (SELECT COUNT(*) FROM segments s WHERE s.chapter_id = c.id), c.volume_id
              FROM chapters c WHERE c.book_id = ?1 ORDER BY c.idx ASC",
         )
         .map_err(|e| e.to_string())?;
@@ -374,6 +567,7 @@ pub async fn list_chapters(db: State<'_, Db>, book_id: String) -> CmdResult<Vec<
                 created_at: r.get(5)?,
                 updated_at: r.get(6)?,
                 segment_count: r.get(7)?,
+                volume_id: r.get(8)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -386,6 +580,7 @@ pub async fn create_chapter(
     book_id: String,
     title: String,
     raw_text: String,
+    volume_id: Option<String>,
 ) -> CmdResult<Chapter> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     let id = new_id();
@@ -398,9 +593,9 @@ pub async fn create_chapter(
         )
         .map_err(|e| e.to_string())?;
     conn.execute(
-        "INSERT INTO chapters (id, book_id, idx, title, raw_text, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        rusqlite::params![id, book_id, idx, title, raw_text, now, now],
+        "INSERT INTO chapters (id, book_id, idx, title, raw_text, created_at, updated_at, volume_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![id, book_id, idx, title, raw_text, now, now, volume_id],
     )
     .map_err(|e| e.to_string())?;
 
@@ -430,6 +625,7 @@ pub async fn create_chapter(
         created_at: now,
         updated_at: now,
         segment_count,
+        volume_id,
     })
 }
 
@@ -439,7 +635,7 @@ pub async fn get_chapter(db: State<'_, Db>, id: String) -> CmdResult<Option<Chap
     let mut stmt = conn
         .prepare(
             "SELECT c.id, c.book_id, c.idx, c.title, c.raw_text, c.created_at, c.updated_at,
-                    (SELECT COUNT(*) FROM segments s WHERE s.chapter_id = c.id)
+                    (SELECT COUNT(*) FROM segments s WHERE s.chapter_id = c.id), c.volume_id
              FROM chapters c WHERE c.id = ?1",
         )
         .map_err(|e| e.to_string())?;
@@ -454,6 +650,7 @@ pub async fn get_chapter(db: State<'_, Db>, id: String) -> CmdResult<Option<Chap
                 created_at: r.get(5)?,
                 updated_at: r.get(6)?,
                 segment_count: r.get(7)?,
+                volume_id: r.get(8)?,
             })
         })
         .map_err(|e| e.to_string())?;

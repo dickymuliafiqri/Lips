@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { call, isTauri } from '@/lib/tauri'
-import type { Segment, SegmentDone } from '@/lib/types'
+import type { Segment, SegmentDone, SegmentEffort } from '@/lib/types'
 
 interface JobProgress {
   chapterId: string
@@ -27,6 +27,14 @@ export const useGenerationStore = defineStore('generation', () => {
   const currentSegmentId = ref<string | null>(null)
   const lastError = ref<string | null>(null)
   const segments = ref<Segment[]>([])
+  /** Picker values applied to every not-yet-made paragraph by the job. */
+  const generationEngineId = ref<string | null>(null)
+  const generationEffort = ref<string | null>(null)
+
+  function setGenerationOptions(engineId: string | null, effort: string | null) {
+    generationEngineId.value = engineId
+    generationEffort.value = effort
+  }
 
   let unlistenProgress: UnlistenFn | null = null
   let unlistenJob: UnlistenFn | null = null
@@ -92,7 +100,11 @@ export const useGenerationStore = defineStore('generation', () => {
     total.value = list.length
 
     try {
-      const results = await call<SegmentDone[]>('generate_chapter', { chapterId: chapter })
+      const results = await call<SegmentDone[]>('generate_chapter', {
+        chapterId: chapter,
+        engineId: generationEngineId.value || null,
+        effort: generationEffort.value || null,
+      })
       results.forEach(applyDone)
     } catch (e) {
       lastError.value = String(e)
@@ -129,6 +141,8 @@ export const useGenerationStore = defineStore('generation', () => {
     try {
       const result = await call<SegmentDone>('synth_segment', { segmentId })
       applyDone(result)
+      // The backend decides the real effort (fallbacks included); mirror it.
+      seg!.effort = await call<SegmentEffort>('get_segment_effort', { segmentId })
       if (result.errorMsg) lastError.value = result.errorMsg
     } catch (e) {
       lastError.value = String(e)
@@ -152,6 +166,7 @@ export const useGenerationStore = defineStore('generation', () => {
     segments,
     progress,
     setSegments,
+    setGenerationOptions,
     start,
     stop,
     skip,

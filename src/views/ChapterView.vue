@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
@@ -20,6 +20,7 @@ import {
   Mic,
   FileDown,
   Library,
+  Crosshair,
 } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { useEnginesStore } from '@/stores/engines'
@@ -54,6 +55,64 @@ const applying = ref(false)
 const expanded = reactive<Record<string, boolean>>({})
 /** Set once the user changes the picker; stops automatic re-sync from data. */
 const selectionTouched = ref(false)
+
+/* ---- follow-along scrolling + karaoke highlight ---- */
+const followEnabled = ref(true)
+const listEl = ref<HTMLElement | null>(null)
+const cardEls = new Map<string, HTMLElement>()
+let lastFollowed: string | null = null
+let programmaticScroll = false
+let scrollTimer: number | null = null
+
+function setCardEl(id: string, el: unknown) {
+  if (el) cardEls.set(id, el as HTMLElement)
+  else cardEls.delete(id)
+}
+
+function scrollToActive(smooth = true) {
+  const id = player.current?.segmentId
+  const el = id ? cardEls.get(id) : undefined
+  if (!el) return
+  programmaticScroll = true
+  el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' })
+  window.setTimeout(() => {
+    programmaticScroll = false
+  }, 600)
+}
+
+function toggleFollow() {
+  followEnabled.value = !followEnabled.value
+  if (followEnabled.value) scrollToActive(true)
+}
+
+/** Any real user scroll turns follow off; re-enable from the button. */
+function onUserScroll() {
+  if (programmaticScroll) return
+  if (followEnabled.value && lastFollowed) {
+    followEnabled.value = false
+  }
+}
+
+function onKeydown(event: KeyboardEvent) {
+  const target = event.target as HTMLElement | null
+  if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+  if (event.code === 'Space' && player.current) {
+    event.preventDefault()
+    player.toggle()
+  } else if (event.code === 'ArrowRight' && player.hasNext) {
+    player.next()
+  } else if (event.code === 'ArrowLeft' && player.hasPrev) {
+    player.prev()
+  }
+}
+
+watch(
+  () => player.current?.segmentId,
+  (id) => {
+    lastFollowed = id ?? null
+    if (followEnabled.value && id) scrollToActive(true)
+  },
+)
 
 function chooseEngine(id: string) {
   selectedEngineId.value = id
@@ -196,7 +255,7 @@ async function applyOptionsToChapter() {
       segment.durationMs = null
       segment.audioPath = null
     }
-    await startGeneration(true)
+    await startGeneration()
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -256,10 +315,10 @@ async function exportBook(format: 'mp3' | 'wav') {
   }
 }
 
-async function startGeneration(force = false) {
-  if (!force && !canGenerate.value) return
+async function startGeneration() {
   if (generation.running) return
   error.value = null
+  generation.setGenerationOptions(selectedEngineId.value || null, selectedEffort.value)
   await generation.start(chapterId.value, segments.value)
   await cacheAudioPaths()
 }
@@ -368,6 +427,39 @@ async function maybeResume() {
 
 const isGeneratingSegment = (segment: Segment) => generation.currentSegmentId === segment.id
 const isPlayingSegment = (segment: Segment) => player.current?.segmentId === segment.id && player.playing
+
+/**
+ * Karaoke highlight. With real word timings (segment.words) the exact word
+ * lights up; without them the highlight sweeps the paragraph by character
+ * share of the elapsed time, so it still tracks the voice.
+ */
+const wordTokens = (segment: Segment): string[] => segment.text.split(/(\s+)/)
+
+function karaokeClass(segment: Segment, tokenIndex: number): string {
+  if (tokenIndex % 2 === 1) return '' // whitespace token
+  const tokens = wordTokens(segment)
+  if (segment.words && segment.words.length > 0) {
+    const wordIndex = Math.floor(tokenIndex / 2)
+    const timing = segment.words[Math.min(wordIndex, segment.words.length - 1)]
+    if (!timing) return ''
+    const now = player.currentTime * 1000
+    if (now >= timing.endMs) return 'karaoke-spoken'
+    if (now >= timing.startMs) return 'karaoke-active'
+    return ''
+  }
+  // Character-share fallback.
+  const durationMs = player.duration > 0 ? player.duration * 1000 : (segment.durationMs ?? 0)
+  if (durationMs <= 0) return ''
+  const now = (player.currentTime * 1000) / durationMs
+  const totalChars = tokens.reduce((sum, t, i) => (i % 2 === 0 ? sum + t.length : sum), 0)
+  let before = 0
+  for (let i = 0; i < tokenIndex; i += 1) if (i % 2 === 0) before += tokens[i]!.length
+  const share = before / Math.max(1, totalChars)
+  const end = (before + tokens[tokenIndex]!.length) / Math.max(1, totalChars)
+  if (now >= end) return 'karaoke-spoken'
+  if (now >= share) return 'karaoke-active'
+  return ''
+}
 /** Expanded when playing or manually toggled. */
 const isExpanded = (segment: Segment) => isPlayingSegment(segment) || !!expanded[segment.id]
 
@@ -381,6 +473,14 @@ onMounted(async () => {
   // Build the chapter queue so Resume can resolve the saved track.
   player.fromSegments(segments.value, audioFiles.value, 0)
   await maybeResume()
+  window.addEventListener('keydown', onKeydown)
+  listEl.value?.addEventListener('scroll', onUserScroll, { passive: true })
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  listEl.value?.removeEventListener('scroll', onUserScroll)
+  if (scrollTimer) window.clearTimeout(scrollTimer)
 })
 watch(chapterId, async () => {
   audioFiles.value = {}
@@ -551,6 +651,15 @@ watch(
     </section>
 
     <div class="mt-4 flex items-center gap-3 text-xs text-text-muted">
+      <button
+        class="press flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold"
+        :class="followEnabled ? 'bg-marmalade text-accent-contrast' : 'bg-surface-2 text-text-muted hover:text-text'"
+        :aria-pressed="followEnabled"
+        title="Scroll the page to follow the paragraph being read"
+        @click="toggleFollow"
+      >
+        <Crosshair :size="12" /> Follow {{ followEnabled ? 'on' : 'off' }}
+      </button>
       <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2">
         <div class="h-full rounded-full bg-marmalade transition-all" :style="{ width: `${percentDone}%` }" />
       </div>
@@ -582,10 +691,11 @@ watch(
       This chapter has no paragraphs yet.
     </div>
 
-    <ol v-else class="mt-6 flex flex-col gap-2.5">
+    <ol v-else ref="listEl" class="mt-6 flex flex-col gap-2.5">
       <li
         v-for="segment in segments"
         :key="segment.id"
+        :ref="(el) => setCardEl(segment.id, el)"
         class="card card-stretch p-3.5"
         :class="[
           isExpanded(segment) ? 'is-expanded' : '',
@@ -609,7 +719,15 @@ watch(
               @click="toggleExpanded(segment)"
             >
               <div class="text-collapse" :class="isExpanded(segment) ? 'text-collapse-open' : 'text-collapse-closed'">
-                <p class="text-sm leading-relaxed break-words">
+                <p v-if="isPlayingSegment(segment)" class="text-sm leading-relaxed break-words">
+                  <span
+                    v-for="(word, wi) in segment.text.split(/(\s+)/)"
+                    :key="wi"
+                    class="karaoke-word"
+                    :class="karaokeClass(segment, wi)"
+                  >{{ word }}</span>
+                </p>
+                <p v-else class="text-sm leading-relaxed break-words">
                   {{ segment.text }}
                 </p>
               </div>

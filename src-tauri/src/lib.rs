@@ -3,7 +3,7 @@ pub mod engine;
 pub mod engine_commands;
 pub mod export_commands;
 
-use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2, SCHEMA_V3};
+use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4};
 use engine::EngineLoader;
 use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
@@ -28,6 +28,18 @@ fn sql_migrations() -> Vec<Migration> {
             version: 3,
             description: "per-segment effort",
             sql: SCHEMA_V3,
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 4,
+            description: "volumes",
+            sql: SCHEMA_V4,
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 5,
+            description: "word timings",
+            sql: crate::commands::SCHEMA_V5,
             kind: MigrationKind::Up,
         },
     ]
@@ -68,6 +80,10 @@ pub fn run() {
             commands::create_chapter,
             commands::get_chapter,
             commands::list_segments,
+            commands::list_volumes,
+            commands::get_volume,
+            commands::create_volume,
+            commands::list_volume_chapters,
             engine_commands::list_catalog,
             engine_commands::list_installed_engines,
             engine_commands::download_engine,
@@ -78,6 +94,7 @@ pub fn run() {
             engine_commands::set_setup_done,
             engine_commands::synth_segment,
             engine_commands::set_segment_status,
+            engine_commands::get_segment_effort,
             engine_commands::read_segment_audio,
             engine_commands::segment_audio_path,
             engine_commands::get_setting,
