@@ -54,10 +54,6 @@ pub fn run() {
                 .add_migrations(DB_URL, sql_migrations())
                 .build(),
         );
-    // Native share sheet: Android/iOS only (the desktop build of the
-    // plugin conflicts with Tauri's own windows crate).
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    let builder = builder.plugin(tauri_plugin_sharekit::init());
     builder
         .setup(|app| {
             let conn = commands::open_database(app)?;
