@@ -35,6 +35,8 @@ import { formatCount, formatDuration } from '@/lib/format'
 import { splitParagraphs, truncate } from '@/lib/text'
 import { call, isTauri } from '@/lib/tauri'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import RestartConfirmDialog from '@/components/common/RestartConfirmDialog.vue'
+import { clearSpot, loadSpot, saveSpot, wouldRestart, type ChapterSpot } from '@/lib/spots'
 import type { Chapter, Segment, SegmentEffort, SegmentStatus, Volume } from '@/lib/types'
 
 const route = useRoute()
@@ -325,8 +327,10 @@ async function submitEditChapter() {
     )
     chapterDialogOpen.value = false
     if (wasChanged) {
-      // Paragraphs and their audio were replaced on the backend.
+      // Paragraphs and their audio were replaced on the backend; the old
+      // resume spot no longer refers to anything playable.
       audioFiles.value = {}
+      clearSpot(chapterId.value)
       for (const key of Object.keys(expanded)) delete expanded[key]
       if (player.chapterId === chapterId.value) player.clear()
     }
@@ -359,6 +363,12 @@ async function saveEditSegment(segment: Segment) {
     if (at >= 0) segments.value[at] = updated
     delete audioFiles.value[segment.id]
     if (player.queue.some((t) => t.segmentId === segment.id)) player.clear()
+    // The edited paragraph's audio is gone; keep a spot on it at position 0
+    // so Resume lands exactly there once it is generated again.
+    const spot = loadSpot(chapterId.value)
+    if (spot && spot.segmentId === segment.id) {
+      saveSpot(chapterId.value, { ...spot, positionMs: 0, updatedAt: Date.now() })
+    }
     cancelEditSegment()
   } catch (e) {
     error.value = String(e)
@@ -373,6 +383,25 @@ async function confirmDeleteSegment() {
   busySegment.value = true
   try {
     await store.deleteSegment(segment.id)
+    // Keep the chapter's resume spot pointing at a real paragraph.
+    const spot = loadSpot(chapterId.value)
+    if (spot) {
+      if (segment.id === spot.segmentId) {
+        const next = segments.value.find((s) => s.idx === segment.idx + 1)
+        if (next) {
+          saveSpot(chapterId.value, {
+            segmentId: next.id,
+            idx: next.idx - 1,
+            positionMs: 0,
+            updatedAt: Date.now(),
+          })
+        } else {
+          clearSpot(chapterId.value)
+        }
+      } else if (segment.idx < spot.idx) {
+        saveSpot(chapterId.value, { ...spot, idx: spot.idx - 1, updatedAt: Date.now() })
+      }
+    }
     segments.value = segments.value.filter((s) => s.id !== segment.id)
     for (const s of segments.value) {
       if (s.idx > segment.idx) s.idx -= 1
@@ -424,7 +453,10 @@ async function applyOptionsToChapter() {
       effort: selectedEffort.value,
     })
     // Forget cached audio for paragraphs that are about to be re-rendered.
+    // Their timings change, so the saved resume spot is no longer valid.
     audioFiles.value = {}
+    clearSpot(chapterId.value)
+    if (player.chapterId === chapterId.value) player.clear()
     for (const segment of segments.value) {
       segment.status = 'pending'
       segment.engineId = selectedEngineId.value || null
@@ -548,6 +580,12 @@ async function regenerateSegment(segment: Segment) {
     })
     await generation.retry(segment.id)
     await cacheAudioPaths()
+    // A re-rendered paragraph has new timings; restarting it at 0 keeps the
+    // spot valid instead of pointing into the middle of different audio.
+    const spot = loadSpot(chapterId.value)
+    if (spot && spot.segmentId === segment.id) {
+      saveSpot(chapterId.value, { ...spot, positionMs: 0, updatedAt: Date.now() })
+    }
   } catch (e) {
     error.value = String(e)
   }
@@ -587,7 +625,18 @@ async function cacheAudioPaths() {
   }
 }
 
-function playSegment(segment: Segment) {
+/**
+ * Starting playback behind the saved spot (or replaying the spot paragraph
+ * from its beginning) is destructive: it needs the two-step confirmation
+ * instead of happening on a single tap.
+ */
+type PendingRestart =
+  | { kind: 'chapter' }
+  | { kind: 'segment'; segment: Segment }
+
+const pendingRestart = ref<PendingRestart | null>(null)
+
+function startSegmentPlayback(segment: Segment) {
   void cacheAudioPaths().then(() => {
     const file = audioFiles.value[segment.id]
     if (!file) return
@@ -600,50 +649,79 @@ function playSegment(segment: Segment) {
   })
 }
 
+function playSegment(segment: Segment) {
+  const spot = loadSpot(chapterId.value)
+  if (wouldRestart(spot, segment.idx, segment.id)) {
+    pendingRestart.value = { kind: 'segment', segment }
+    return
+  }
+  startSegmentPlayback(segment)
+}
+
 /** Plays the whole chapter from the first ready paragraph. */
-function playChapter() {
+function playChapterFromStart() {
   player.fromSegments(segments.value, audioFiles.value, 0)
   if (player.queue.length > 0) player.playAt(0)
 }
 
+/** Resumes this chapter at its saved spot. Used by the Resume button. */
+async function resumeChapter() {
+  const spot = loadSpot(chapterId.value)
+  if (!spot) {
+    playChapterFromStart()
+    return
+  }
+  await cacheAudioPaths()
+  if (player.chapterId !== chapterId.value || !player.queue.some((t) => t.segmentId === spot.segmentId)) {
+    player.fromSegments(segments.value, audioFiles.value, 0)
+  }
+  const track = player.queue.find((t) => t.segmentId === spot.segmentId)
+  if (!track) {
+    // The remembered paragraph is gone (regenerated or deleted): the spot is
+    // unusable, so starting over loses nothing.
+    clearSpot(chapterId.value)
+    playChapterFromStart()
+    return
+  }
+  player.playAtPosition(track, (spot.positionMs ?? 0) / 1000)
+}
+
 /**
- * Last played paragraph per chapter, so each chapter remembers its own spot.
- * Stored in localStorage (survives closing the app) and mirrored to the DB
- * playback_state for the most recent one.
+ * Main header button: Resume when this chapter has a saved spot, Play
+ * chapter only when it was never played.
  */
-interface ChapterSpot {
-  segmentId: string
-  idx: number
-  positionMs: number
-  updatedAt: number
-}
-const SPOTS_KEY = 'lips.chapter-spots'
-
-function readSpots(): Record<string, ChapterSpot> {
-  try {
-    return JSON.parse(localStorage.getItem(SPOTS_KEY) ?? '{}') as Record<string, ChapterSpot>
-  } catch {
-    return {}
+function onPlayChapterButton() {
+  if (loadSpot(chapterId.value)) {
+    void resumeChapter()
+  } else {
+    playChapterFromStart()
   }
 }
 
-function writeSpots(spots: Record<string, ChapterSpot>) {
-  try {
-    localStorage.setItem(SPOTS_KEY, JSON.stringify(spots))
-  } catch {
-    /* storage full: not fatal */
+function requestRestartChapter() {
+  pendingRestart.value = { kind: 'chapter' }
+}
+
+function confirmRestart() {
+  const pending = pendingRestart.value
+  pendingRestart.value = null
+  if (!pending) return
+  clearSpot(chapterId.value)
+  if (pending.kind === 'chapter') {
+    playChapterFromStart()
+  } else {
+    startSegmentPlayback(pending.segment)
   }
 }
 
-function saveSpot(chapterKey: string, spot: ChapterSpot) {
-  const spots = readSpots()
-  spots[chapterKey] = spot
-  writeSpots(spots)
+function cancelRestart() {
+  pendingRestart.value = null
 }
 
-function loadSpot(chapterKey: string): ChapterSpot | null {
-  return readSpots()[chapterKey] ?? null
-}
+/**
+ * Last played paragraph per chapter: see `@/lib/spots`. Each chapter keeps
+ * its own spot so reopening it can offer Resume instead of starting over.
+ */
 
 /** Resumes the last position of this chapter (never interrupts other audio). */
 async function maybeResume() {
@@ -854,10 +932,18 @@ watch(
         <button
           v-if="doneCount > 0"
           class="btn-ghost press"
-          title="Play chapter from the first ready paragraph"
-          @click="playChapter"
+          :title="savedSpot ? 'Continue this chapter where you left off' : 'Play chapter from the first ready paragraph'"
+          @click="onPlayChapterButton"
         >
-          <Play :size="15" /> Play chapter
+          <Play :size="15" /> {{ savedSpot ? 'Resume chapter' : 'Play chapter' }}
+        </button>
+        <button
+          v-if="savedSpot && doneCount > 0"
+          class="press flex items-center gap-1.5 rounded-full bg-danger/10 px-3.5 py-2 text-xs font-semibold text-danger hover:bg-danger/20"
+          title="Start this chapter over from the beginning"
+          @click="requestRestartChapter"
+        >
+          <RotateCcw :size="13" /> Restart
         </button>
         <button
           class="btn-ghost press"
@@ -1339,5 +1425,13 @@ watch(
     :busy="busySegment"
     @confirm="confirmDeleteSegment"
     @cancel="deletingSegment = null"
+  />
+
+  <RestartConfirmDialog
+    :open="pendingRestart !== null"
+    title="Start from the beginning?"
+    message="This discards your saved place in this chapter. You will hear it again from the first paragraph instead of continuing where you left off."
+    @confirm="confirmRestart"
+    @cancel="cancelRestart"
   />
 </template>

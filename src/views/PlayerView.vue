@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { usePlayerStore } from '@/stores/player'
 import { formatDuration } from '@/lib/format'
+import { clearSpot, loadSpot, wouldRestart } from '@/lib/spots'
+import RestartConfirmDialog from '@/components/common/RestartConfirmDialog.vue'
 import { ListMusic, Pause, Play } from 'lucide-vue-next'
 
 const player = usePlayerStore()
@@ -9,6 +11,42 @@ const player = usePlayerStore()
 const totalMs = computed(() =>
   player.queue.reduce((sum, t) => sum + (t.durationMs ?? 0), 0),
 )
+
+/** Jumping behind the chapter's saved spot needs the two-step confirmation. */
+const pendingRestartIndex = ref<number | null>(null)
+
+function isPlayedTrack(idx: number, chapterId: string): boolean {
+  const spot = loadSpot(chapterId)
+  return !!spot && idx < spot.idx
+}
+
+function onTrackClick(index: number) {
+  const track = player.queue[index]
+  if (!track) return
+  if (player.current?.segmentId === track.segmentId) {
+    player.toggle()
+    return
+  }
+  const spot = loadSpot(track.chapterId)
+  if (wouldRestart(spot, track.idx, track.segmentId)) {
+    pendingRestartIndex.value = index
+    return
+  }
+  player.playAt(index)
+}
+
+function confirmRestart() {
+  const index = pendingRestartIndex.value
+  pendingRestartIndex.value = null
+  if (index === null) return
+  const track = player.queue[index]
+  if (track) clearSpot(track.chapterId)
+  player.playAt(index)
+}
+
+function cancelRestart() {
+  pendingRestartIndex.value = null
+}
 </script>
 
 <template>
@@ -63,16 +101,27 @@ const totalMs = computed(() =>
           :key="item.segmentId"
           class="card press flex cursor-pointer items-center gap-3 p-3.5"
           :class="player.current?.segmentId === item.segmentId ? '!border-marmalade bg-marmalade/5' : ''"
-          @click="player.playAt(index)"
+          @click="onTrackClick(index)"
         >
           <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-surface-2 font-mono text-xs font-bold text-text-muted">
             {{ item.idx + 1 }}
           </span>
-          <span class="min-w-0 flex-1 truncate text-sm">{{ item.text }}</span>
+          <span
+            class="min-w-0 flex-1 truncate text-sm"
+            :class="isPlayedTrack(item.idx, item.chapterId) ? 'opacity-50' : ''"
+          >{{ item.text }}</span>
           <span class="chip chip-muted tabular-nums">{{ formatDuration(item.durationMs) }}</span>
           <Play v-if="player.current?.segmentId === item.segmentId && player.playing" :size="13" class="shrink-0 text-marmalade-600" />
         </li>
       </ol>
     </template>
   </div>
+
+  <RestartConfirmDialog
+    :open="pendingRestartIndex !== null"
+    title="Start from the beginning?"
+    message="This discards your saved place in this chapter. You will hear it again from the first paragraph instead of continuing where you left off."
+    @confirm="confirmRestart"
+    @cancel="cancelRestart"
+  />
 </template>
