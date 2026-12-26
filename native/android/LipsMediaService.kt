@@ -52,8 +52,8 @@ object NativePlayerManager {
   var playing: Boolean = false
   var prepared: Boolean = false
   var endedWaiting: Boolean = false
-  var speed: Float = 1f
-  var statusText: String = "Lips"
+  @JvmField var speed: Float = 1f
+  @JvmField var statusText: String = "Lips"
   var generationChapterId: String? = null
 
   @Volatile var snapPositionMs: Long = 0
