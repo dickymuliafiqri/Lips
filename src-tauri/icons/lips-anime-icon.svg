@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Lips smile icon">
+  <defs>
+    <linearGradient id="pink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f2a9bc"/>
+      <stop offset="1" stop-color="#e98ca4"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" fill="#f8e9dc"/>
+
+  <!-- outer dark-maroon smile shape -->
+  <path fill="#3c1220" stroke="#2e0d17" stroke-width="5" stroke-linejoin="round"
+        d="M58 182c82-42 132-50 198-50s116 8 198 50c12 7 16 14 12 23-36 105-116 183-210 183s-174-78-210-183c-4-9 0-16 12-23Z"/>
+
+  <!-- mauve inner arc -->
+  <path fill="#8f354b"
+        d="M78 232c72-64 284-64 356 0-29 83-94 136-178 136s-149-53-178-136Z"/>
+
+  <!-- light-pink lower shape -->
+  <path fill="url(#pink)"
+        d="M110 268c65-44 227-44 292 0-22 62-80 94-146 94s-124-32-146-94Z"/>
+
+  <!-- thin white crescent along the top -->
+  <path fill="#ffffff"
+        d="M140 182c58-30 176-30 234 0-52 20-182 20-234 0Z"/>
+</svg>
