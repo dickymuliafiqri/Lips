@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { convertFileSrc } from '@tauri-apps/api/core'
 import { ArrowLeft, BookText, FolderPlus, Pencil, Plus, Trash2, Upload, X } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { formatCount, formatDate } from '@/lib/format'
@@ -221,22 +222,36 @@ function chaptersOf(volumeId: string): Chapter[] {
     </button>
 
     <header class="flex flex-wrap items-start justify-between gap-4">
-      <div class="min-w-0">
-        <div class="eyebrow">Novel</div>
-        <h1 class="font-display mt-1 truncate text-3xl font-semibold md:text-4xl">
-          {{ book?.title || 'Novel' }}
-        </h1>
+      <div class="flex min-w-0 items-start gap-3">
+        <img
+          v-if="book?.coverPath"
+          :src="convertFileSrc(book.coverPath)"
+          alt=""
+          class="h-24 w-16 shrink-0 rounded-lg border border-border object-cover shadow-sm"
+        />
+        <div class="min-w-0">
+          <div class="eyebrow">Novel</div>
+          <h1 class="font-display mt-1 truncate text-3xl font-semibold md:text-4xl">
+            {{ book?.title || 'Novel' }}
+          </h1>
         <p class="mt-1 text-sm text-text-muted">
           {{ book?.author || 'Unknown author' }}
           <span v-if="volumes.length">
             · {{ formatCount(volumes.length, 'volume') }} · {{ formatCount(chapters.length, 'chapter') }}
           </span>
         </p>
+        </div>
       </div>
       <button class="btn-primary press shrink-0" @click="openNewVolume">
         <FolderPlus :size="17" :stroke-width="2.4" /> New volume
       </button>
     </header>
+    <div v-if="book?.genres?.length" class="mt-3 flex flex-wrap gap-1.5">
+      <span v-for="genre in book.genres" :key="genre" class="chip chip-muted">{{ genre }}</span>
+    </div>
+    <p v-if="book?.description" class="mt-2 text-sm leading-relaxed text-text-muted whitespace-pre-line">
+      {{ book.description }}
+    </p>
 
     <div v-if="loading" class="mt-8 text-sm text-text-muted">Opening volumes…</div>
     <div v-else-if="error" class="mt-6 rounded-2xl border border-danger/40 bg-danger/10 p-4 text-sm text-danger">

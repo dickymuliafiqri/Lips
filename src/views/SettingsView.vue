@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { Moon, Sun, Monitor, Gauge, Timer, PlayCircle, FileDown, RotateCcw, BatteryCharging, Bell } from 'lucide-vue-next'
+import { Moon, Sun, Monitor, Gauge, Timer, PlayCircle, FileDown, RotateCcw, BatteryCharging, Bell, BookSearch } from 'lucide-vue-next'
 import { useTheme } from '@/composables/useTheme'
 import { loadReadingSettings, useReadingSettings } from '@/composables/useSettings'
+import { useMetadataStore } from '@/stores/metadata'
 import {
   isNativePlayerAvailable,
   nativeOpenAppSettings,
@@ -12,10 +13,12 @@ import {
 
 const theme = useTheme()
 const reading = useReadingSettings()
+const metadata = useMetadataStore()
 const nativeAvailable = ref(false)
 
 onMounted(() => {
   void loadReadingSettings()
+  void metadata.loadSources()
   let attempts = 0
   const timer = window.setInterval(() => {
     attempts += 1
@@ -140,6 +143,48 @@ const FORMAT_OPTIONS = [
             :class="reading.settings.value.autoplayNextChapter ? 'left-[22px]' : 'left-0.5'"
           />
         </button>
+      </div>
+    </section>
+
+    <section class="card mt-4 p-5">
+      <div class="flex items-center gap-2">
+        <BookSearch :size="16" :stroke-width="1.8" class="text-text-muted" />
+        <h2 class="font-semibold">Metadata sources</h2>
+      </div>
+      <p class="mt-0.5 text-xs text-text-muted">
+        Used when you add a novel to suggest cover, author and description. Searches run inside
+        the app (Rust), never in a browser.
+      </p>
+      <div class="mt-3 flex flex-col divide-y divide-border">
+        <div
+          v-for="source in metadata.sources"
+          :key="source.id"
+          class="flex items-center justify-between gap-4 py-2.5"
+        >
+          <div class="min-w-0">
+            <div class="text-sm font-medium">
+              <a :href="source.docsUrl" target="_blank" rel="noreferrer" class="underline decoration-dotted">
+                {{ source.name }}
+              </a>
+            </div>
+            <div class="text-xs text-text-muted">{{ source.description }}</div>
+          </div>
+          <button
+            role="switch"
+            :aria-checked="metadata.enabledSources.includes(source.id)"
+            class="press relative h-6 w-11 shrink-0 rounded-full transition-colors"
+            :class="metadata.enabledSources.includes(source.id) ? 'bg-marmalade' : 'bg-surface-2'"
+            @click="metadata.toggleSource(source.id)"
+          >
+            <span
+              class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow transition-all"
+              :class="metadata.enabledSources.includes(source.id) ? 'left-[22px]' : 'left-0.5'"
+            />
+          </button>
+        </div>
+        <p v-if="metadata.sources.length === 0" class="py-2.5 text-xs text-text-muted">
+          Sources unavailable (outside Tauri or backend not ready).
+        </p>
       </div>
     </section>
 
