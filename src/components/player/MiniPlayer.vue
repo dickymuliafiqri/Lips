@@ -4,13 +4,31 @@ import { Gauge, Pause, Play, SkipBack, SkipForward, X } from 'lucide-vue-next'
 import { truncate } from '@/lib/text'
 import { formatDuration } from '@/lib/format'
 import { usePlayerStore } from '@/stores/player'
+import { useEnginesStore } from '@/stores/engines'
 import { useAudioPlayer } from '@/composables/useAudioQueue'
 import { nativeGetState } from '@/lib/nativePlayer'
 import { saveSpot } from '@/lib/spots'
 import { logger } from '@/lib/logger'
 
 const player = usePlayerStore()
+const engines = useEnginesStore()
 const { bind, onTimeUpdate, onLoadedMetadata, onEnded } = useAudioPlayer()
+
+/** Voice name of the current paragraph, shown next to the elapsed time. */
+const currentVoiceName = computed(() => {
+  const track = player.current
+  if (!track?.voiceId) return ''
+  const list = track.engineId ? engines.voices[track.engineId] : undefined
+  return list?.find((v) => v.id === track.voiceId)?.name ?? track.voiceId
+})
+
+watch(
+  () => player.current?.engineId,
+  (engineId) => {
+    if (engineId && !engines.voices[engineId]) void engines.loadVoices(engineId)
+  },
+  { immediate: true },
+)
 
 /* Native backend: poll authoritative state while visible; the native
  * service advances tracks by itself while the webview is paused. */
@@ -151,7 +169,7 @@ function endDrag() {
             {{ truncate(player.current.text, 80) }}
           </span>
           <span class="shrink-0 tabular-nums">
-            {{ formatDuration(player.currentTime * 1000) }} / {{ formatDuration(player.current.durationMs) }}
+            <template v-if="currentVoiceName">{{ currentVoiceName }} · </template>{{ formatDuration(player.currentTime * 1000) }} / {{ formatDuration(player.current.durationMs) }}
           </span>
         </div>
         <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-surface-2">

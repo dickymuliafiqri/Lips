@@ -34,6 +34,7 @@ import { usePlayerStore } from '@/stores/player'
 import { formatCount, formatDuration } from '@/lib/format'
 import { splitParagraphs, truncate } from '@/lib/text'
 import { call, isTauri } from '@/lib/tauri'
+import { logger } from '@/lib/logger'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import RestartConfirmDialog from '@/components/common/RestartConfirmDialog.vue'
 import { clearSpot, loadSpot, loadSpots, saveSpot, wouldRestart, type ChapterSpot } from '@/lib/spots'
@@ -70,13 +71,23 @@ const deletingSegment = ref<Segment | null>(null)
 const addOpen = ref(false)
 const addText = ref('')
 
-/* ---- chapter-wide engine / effort selection ---- */
+/* ---- chapter-wide engine / voice / effort selection ---- */
 const selectedEngineId = ref<string>('')
+const selectedVoiceId = ref<string>('')
 const selectedEffort = ref<SegmentEffort>('medium')
 const applying = ref(false)
 const expanded = reactive<Record<string, boolean>>({})
 /** Set once the user changes the picker; stops automatic re-sync from data. */
 const selectionTouched = ref(false)
+
+/** Voices of the selected engine (engine default first in the list). */
+const chapterVoices = computed(() => engines.voices[selectedEngineId.value] ?? [])
+const currentVoiceName = computed(() => {
+  const voice = chapterVoices.value.find((v) => v.id === selectedVoiceId.value)
+  return voice?.name ?? (selectedVoiceId.value || 'default')
+})
+/** Voice per paragraph by segment id, from the DB rows. */
+const segmentVoice = (segment: Segment) => segment.voiceId ?? ''
 
 /* ---- follow-along scrolling + karaoke highlight ---- */
 const followEnabled = ref(true)
@@ -179,6 +190,28 @@ watch(
 function chooseEngine(id: string) {
   selectedEngineId.value = id
   selectionTouched.value = true
+  selectedVoiceId.value = ''
+  void engines.loadVoices(id).then((list) => {
+    if (selectedEngineId.value !== id) return
+    const preferred = list.find((v) => v.isDefault) ?? list[0]
+    selectedVoiceId.value = preferred?.id ?? ''
+  })
+}
+
+/** Persists the chosen voice as the default for the current engine. */
+async function chooseVoice(voiceId: string) {
+  selectedVoiceId.value = voiceId
+  selectionTouched.value = true
+  if (!selectedEngineId.value || !voiceId) return
+  try {
+    await engines.setDefaultVoice(selectedEngineId.value, voiceId)
+    logger.info('lips::tts', 'chapter voice chosen', {
+      engineId: selectedEngineId.value,
+      voiceId,
+    })
+  } catch (e) {
+    error.value = String(e)
+  }
 }
 
 function chooseEffort(effort: SegmentEffort) {
@@ -203,6 +236,18 @@ function engineName(id: string | null | undefined): string {
   if (!id) return 'Default'
   const found = engines.installed.find((e) => e.id === id) ?? engines.catalog.find((e) => e.id === id)
   return found?.name ?? ENGINE_LABELS[id] ?? id
+}
+
+/** Display name of a voice id, falling back to the id itself. */
+function voiceName(id: string | null | undefined): string {
+  if (!id) return 'default'
+  const found = (engines.voices[selectedEngineId.value] ?? []).find((v) => v.id === id)
+  if (found) return found.name
+  for (const list of Object.values(engines.voices)) {
+    const hit = list.find((v) => v.id === id)
+    if (hit) return hit.name
+  }
+  return id
 }
 
 const STATUS_STYLES: Record<SegmentStatus, { chip: string; label: string }> = {
@@ -251,13 +296,14 @@ const percentDone = computed(() =>
 const currentEngineName = computed(() => engineName(selectedEngineId.value || engines.defaultEngine?.id))
 const allDone = computed(() => segments.value.length > 0 && doneCount.value === segments.value.length)
 
-/** True when the chosen engine/effort differs from what the audio was made with. */
+/** True when the chosen engine/voice/effort differs from what the audio was made with. */
 const hasStaleAudio = computed(() =>
   doneCount.value > 0 &&
   segments.value.some(
     (s) =>
       s.status === 'done' &&
       ((selectedEngineId.value && s.engineId !== selectedEngineId.value) ||
+        (selectedVoiceId.value && s.voiceId && s.voiceId !== selectedVoiceId.value) ||
         s.effort !== selectedEffort.value),
   ),
 )
@@ -266,6 +312,12 @@ function syncSelectionFromSegments() {
   const ready = segments.value.find((s) => s.status === 'done' && s.engineId)
   selectedEngineId.value = ready?.engineId ?? engines.defaultEngine?.id ?? ''
   selectedEffort.value = ready?.effort ?? 'medium'
+  const voice = ready?.voiceId
+  void engines.loadVoices(selectedEngineId.value).then((list) => {
+    const preferred =
+      list.find((v) => v.id === voice) ?? list.find((v) => v.isDefault) ?? list[0]
+    if (!selectionTouched.value) selectedVoiceId.value = preferred?.id ?? ''
+  })
 }
 
 function resetSelectionSync() {
@@ -451,7 +503,7 @@ async function applyOptionsToChapter() {
     await call<number>('update_chapter_options', {
       chapterId: chapterId.value,
       engineId: selectedEngineId.value || null,
-      voiceId: null,
+      voiceId: selectedVoiceId.value || null,
       effort: selectedEffort.value,
     })
     // Forget cached audio for paragraphs that are about to be re-rendered.
@@ -462,6 +514,7 @@ async function applyOptionsToChapter() {
     for (const segment of segments.value) {
       segment.status = 'pending'
       segment.engineId = selectedEngineId.value || null
+      segment.voiceId = selectedVoiceId.value || null
       segment.effort = selectedEffort.value
       segment.durationMs = null
       segment.audioPath = null
@@ -581,7 +634,7 @@ async function regenerateSegment(segment: Segment) {
     await call<void>('update_segment_options', {
       segmentId: segment.id,
       engineId: selectedEngineId.value || null,
-      voiceId: null,
+      voiceId: selectedVoiceId.value || null,
       effort: selectedEffort.value,
     })
     await generation.retry(segment.id)
@@ -608,6 +661,27 @@ async function setSegmentEffort(segment: Segment, effort: SegmentEffort) {
     })
     segment.effort = effort
     segment.status = 'pending'
+  } catch (e) {
+    error.value = String(e)
+  }
+}
+
+/** Overrides the voice of one paragraph (its audio must be made again). */
+async function setSegmentVoice(segment: Segment, voiceId: string) {
+  if (generation.running || !voiceId) return
+  try {
+    await call<void>('update_segment_options', {
+      segmentId: segment.id,
+      engineId: segment.engineId ?? (selectedEngineId.value || null),
+      voiceId,
+      effort: null,
+    })
+    segment.voiceId = voiceId
+    segment.status = 'pending'
+    logger.info('lips::tts', 'paragraph voice changed', {
+      segmentId: segment.id,
+      voiceId,
+    })
   } catch (e) {
     error.value = String(e)
   }
@@ -1006,6 +1080,22 @@ watch(
         </select>
       </label>
 
+      <label v-if="chapterVoices.length > 1" class="min-w-0 flex-1 basis-44 text-xs">
+        <span class="mb-1 flex items-center gap-1.5 font-semibold text-text-muted">
+          <AudioLines :size="12" /> Voice
+        </span>
+        <select
+          :value="selectedVoiceId"
+          class="field !py-2"
+          :disabled="generation.running"
+          @change="chooseVoice(($event.target as HTMLSelectElement).value)"
+        >
+          <option v-for="voice in chapterVoices" :key="voice.id" :value="voice.id" :disabled="!voice.isAvailable">
+            {{ voice.name }}{{ voice.isAvailable ? '' : ' (missing)' }}
+          </option>
+        </select>
+      </label>
+
       <div class="text-xs">
         <span class="mb-1 block font-semibold text-text-muted">Effort</span>
         <div class="flex rounded-full bg-surface-2 p-0.5" role="radiogroup" aria-label="Generation effort">
@@ -1068,6 +1158,7 @@ watch(
       <!-- Description always sits on its own row below the controls -->
       <p class="w-full border-t border-border pt-2.5 text-[11px] text-text-muted">
         Engine <span class="font-medium text-text">{{ currentEngineName }}</span>
+        · voice <span class="font-medium text-text">{{ currentVoiceName }}</span>
         · effort <span class="font-medium text-text">{{ selectedEffort }}</span>.
         <template v-if="hasStaleAudio">
           Some paragraphs used different settings.
@@ -1204,6 +1295,9 @@ watch(
               <span v-if="segment.status === 'done' && segment.engineId" class="chip chip-muted">
                 {{ engineName(segment.engineId) }}
               </span>
+              <span v-if="segment.status === 'done' && segment.voiceId" class="chip chip-muted">
+                {{ voiceName(segment.voiceId) }}
+              </span>
               <span v-if="segment.status === 'done'" class="chip chip-muted capitalize">
                 {{ segment.effort }}
               </span>
@@ -1228,6 +1322,22 @@ watch(
               >
                 {{ e.label }}
               </button>
+              <label
+                v-if="chapterVoices.length > 1"
+                class="flex items-center gap-1.5 text-[11px] font-semibold text-text-muted"
+              >
+                Voice:
+                <select
+                  class="rounded-full bg-surface-2 px-2 py-1 text-[11px] font-semibold text-text"
+                  :value="segmentVoice(segment) || selectedVoiceId"
+                  :disabled="generation.running"
+                  @change="setSegmentVoice(segment, ($event.target as HTMLSelectElement).value)"
+                >
+                  <option v-for="voice in chapterVoices" :key="voice.id" :value="voice.id">
+                    {{ voice.name }}
+                  </option>
+                </select>
+              </label>
               <button
                 v-if="segment.status === 'done'"
                 class="press ml-auto flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 text-[11px] font-semibold text-text hover:bg-marmalade/15 disabled:opacity-40"

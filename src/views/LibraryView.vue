@@ -5,6 +5,7 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 import { BookAudio, ChevronRight, Pencil, Plus, Search, Trash2, X } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { useMetadataStore } from '@/stores/metadata'
+import { useUpdateStore } from '@/stores/update'
 import { call, isTauri } from '@/lib/tauri'
 import { logger } from '@/lib/logger'
 import { formatCount, formatDate } from '@/lib/format'
@@ -14,6 +15,7 @@ import type { Book, CoverResult, MetadataSuggestion } from '@/lib/types'
 
 const store = useLibraryStore()
 const metadata = useMetadataStore()
+const update = useUpdateStore()
 const router = useRouter()
 
 const dialogOpen = ref(false)
@@ -198,6 +200,18 @@ async function submitImport() {
       </button>
     </header>
 
+    <div
+      v-if="update.hasUnseenUpdate"
+      class="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-marmalade/50 bg-marmalade/10 px-4 py-3 text-sm"
+    >
+      <span>
+        Update <span class="font-semibold">v{{ update.info?.latestVersion }}</span> is available.
+      </span>
+      <button class="btn-primary press !py-1.5 !text-xs" @click="update.openDialog()">
+        See what's new
+      </button>
+    </div>
+
     <div class="relative mt-6">
       <Search :size="18" class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-text-muted" />
       <input
@@ -213,7 +227,7 @@ async function submitImport() {
     </div>
 
     <div v-else-if="store.loading && store.books.length === 0" class="mt-8 text-sm text-text-muted">
-      Opening your shelf…
+      Loading your novels…
     </div>
 
     <div v-else-if="store.error" class="mt-6 rounded-2xl border border-danger/40 bg-danger/10 p-4 text-sm text-danger">

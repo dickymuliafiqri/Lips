@@ -4,13 +4,16 @@ import { RouterView, useRoute, useRouter } from 'vue-router'
 import { BookOpen, Disc3, FolderDown, ScrollText, Settings } from 'lucide-vue-next'
 import MiniPlayer from '@/components/player/MiniPlayer.vue'
 import PlaybackPersistence from '@/components/player/PlaybackPersistence.vue'
+import UpdateDialog from '@/components/common/UpdateDialog.vue'
 import { usePlayerStore } from '@/stores/player'
+import { useUpdateStore } from '@/stores/update'
 import { isNativePlayerAvailable } from '@/lib/nativePlayer'
 import { loadSpots } from '@/lib/spots'
 import { flush, logger } from '@/lib/logger'
 
 const route = useRoute()
 const router = useRouter()
+const update = useUpdateStore()
 
 onMounted(() => {
   void loadSpots()
@@ -34,6 +37,9 @@ onMounted(() => {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') void flush()
   })
+
+  // Silent update check at most once per 24 h (and only when online).
+  void update.checkOnStartup()
 })
 
 const navItems = [
@@ -110,7 +116,7 @@ function tapLogo() {
       </div>
 
       <div class="mt-auto px-3 pt-6 text-[11px] leading-relaxed text-text-muted">
-        v0.1.2<br />The files stay on your phone.
+        v0.1.3<br />The files stay on your phone.
       </div>
     </aside>
 
@@ -146,6 +152,8 @@ function tapLogo() {
       </nav>
     </div>
   </div>
+
+  <UpdateDialog />
 </template>
 
 <style scoped>

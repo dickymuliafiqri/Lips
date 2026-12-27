@@ -1,12 +1,31 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { usePlayerStore } from '@/stores/player'
+import { useEnginesStore } from '@/stores/engines'
 import { formatDuration } from '@/lib/format'
 import { clearSpot, loadSpot, wouldRestart } from '@/lib/spots'
 import RestartConfirmDialog from '@/components/common/RestartConfirmDialog.vue'
 import { ListMusic, Pause, Play } from 'lucide-vue-next'
 
 const player = usePlayerStore()
+const engines = useEnginesStore()
+
+/** Voice name of the paragraph that is playing (falls back to its id). */
+const currentVoiceName = computed(() => {
+  const track = player.current
+  if (!track?.voiceId) return ''
+  const list = track.engineId ? engines.voices[track.engineId] : undefined
+  const found = list?.find((v) => v.id === track.voiceId)
+  return found?.name ?? track.voiceId
+})
+
+watch(
+  () => player.current?.engineId,
+  (engineId) => {
+    if (engineId && !engines.voices[engineId]) void engines.loadVoices(engineId)
+  },
+  { immediate: true },
+)
 
 const totalMs = computed(() =>
   player.queue.reduce((sum, t) => sum + (t.durationMs ?? 0), 0),
@@ -88,9 +107,12 @@ function cancelRestart() {
         </button>
         <div class="min-w-0 flex-1">
           <div class="truncate text-sm font-medium">{{ player.current?.text ?? 'Pick a paragraph' }}</div>
-          <div class="mt-0.5 text-xs text-text-muted tabular-nums">
-            {{ formatDuration(player.currentTime * 1000) }} /
-            {{ formatDuration(player.current?.durationMs) }} · {{ player.speed }}×
+          <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-text-muted tabular-nums">
+            <span>
+              {{ formatDuration(player.currentTime * 1000) }} /
+              {{ formatDuration(player.current?.durationMs) }} · {{ player.speed }}×
+            </span>
+            <span v-if="currentVoiceName" class="chip chip-muted">{{ currentVoiceName }}</span>
           </div>
         </div>
       </div>

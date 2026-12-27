@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Check, Download, Play, Trash2, X, Star, Loader2, ChevronDown, Languages } from 'lucide-vue-next'
+import { Check, Download, Trash2, X, Star, Loader2, ChevronDown, Languages } from 'lucide-vue-next'
 import { useEnginesStore } from '@/stores/engines'
 import { formatBytes } from '@/lib/format'
 import { isTauri } from '@/lib/tauri'
+import EngineVoices from '@/components/engines/EngineVoices.vue'
 
 const router = useRouter()
 const engines = useEnginesStore()
@@ -219,24 +220,12 @@ async function handleSetDefault(engineId: string) {
         </div>
 
         <!-- Voices (collapsed by default) -->
-        <div v-if="expanded[engine.id]" class="mt-2.5 flex flex-wrap gap-1.5 border-t border-border pt-2.5">
-          <div
-            v-for="voice in engine.voices"
-            :key="voice.id"
-            class="flex items-center gap-1.5 rounded-full bg-surface-2 px-2.5 py-1 text-[11px]"
-          >
-            <span class="font-medium">{{ voice.name }}</span>
-            <span class="text-text-muted">
-              {{ voice.language.toUpperCase() }}<template v-if="voice.gender"> · {{ voice.gender }}</template>
-            </span>
-            <button
-              class="flex h-5 w-5 items-center justify-center rounded-full bg-surface text-text-muted opacity-50"
-              disabled
-              title="Preview is available after installing"
-            >
-              <Play :size="10" />
-            </button>
-          </div>
+        <div v-if="expanded[engine.id]" class="mt-2.5 border-t border-border pt-2.5">
+          <EngineVoices
+            :engine-id="engine.id"
+            :installed="engine.installed"
+            :catalog-voices="engine.voices"
+          />
         </div>
       </li>
     </ul>
@@ -337,24 +326,12 @@ async function handleSetDefault(engineId: string) {
             </div>
           </div>
 
-          <div v-if="expanded[engine.id]" class="mt-2.5 flex flex-wrap gap-1.5 border-t border-border pt-2.5">
-            <div
-              v-for="voice in engine.voices"
-              :key="voice.id"
-              class="flex items-center gap-1.5 rounded-full bg-surface-2 px-2.5 py-1 text-[11px]"
-            >
-              <span class="font-medium">{{ voice.name }}</span>
-              <span class="text-text-muted">
-                {{ voice.language.toUpperCase() }}<template v-if="voice.gender"> · {{ voice.gender }}</template>
-              </span>
-              <button
-                class="flex h-5 w-5 items-center justify-center rounded-full bg-surface text-text-muted opacity-50"
-                disabled
-                title="Preview is available after installing"
-              >
-                <Play :size="10" />
-              </button>
-            </div>
+          <div v-if="expanded[engine.id]" class="mt-2.5 border-t border-border pt-2.5">
+            <EngineVoices
+              :engine-id="engine.id"
+              :installed="engine.installed"
+              :catalog-voices="engine.voices"
+            />
           </div>
         </li>
       </ul>

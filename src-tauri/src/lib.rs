@@ -6,6 +6,8 @@ pub mod log_commands;
 pub mod logging;
 pub mod metadata;
 pub mod metadata_commands;
+pub mod update;
+pub mod update_commands;
 
 use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8};
 use engine::EngineLoader;
@@ -116,7 +118,9 @@ pub fn run() {
             app.manage(commands::GenerationGate::default());
             app.manage(std::sync::Arc::new(EngineLoader::new(engine::EngineRegistry::builtin())));
             app.manage(std::sync::Arc::new(engine_commands::DownloadState::default()));
+            app.manage(engine_commands::PreviewGate::default());
             app.manage(std::sync::Arc::new(metadata::MetadataSearch::new()));
+            app.manage(update_commands::UpdateDownloadState::default());
             Ok(())
         })
         .on_window_event(|_window, event| {
@@ -159,6 +163,10 @@ pub fn run() {
             engine_commands::synth_segment,
             engine_commands::set_segment_status,
             engine_commands::get_segment_effort,
+            engine_commands::list_engine_voices,
+            engine_commands::get_default_voice,
+            engine_commands::set_default_voice,
+            engine_commands::preview_voice,
             engine_commands::read_segment_audio,
             engine_commands::segment_audio_path,
             engine_commands::get_setting,
@@ -184,6 +192,9 @@ pub fn run() {
             metadata_commands::metadata_search,
             metadata_commands::metadata_sources,
             metadata_commands::download_cover,
+            update_commands::update_check,
+            update_commands::update_download,
+            update_commands::update_cancel_download,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lips");

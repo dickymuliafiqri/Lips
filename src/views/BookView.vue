@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { ArrowLeft, BookText, FileUp, FolderPlus, Pencil, Plus, Trash2, Upload, X } from 'lucide-vue-next'
+import { ArrowLeft, BookText, ChevronDown, FileUp, FolderPlus, Pencil, Plus, Trash2, Upload, X } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { parsePdfFile, type PdfImportPreview } from '@/lib/pdfImport'
 import { logger } from '@/lib/logger'
@@ -10,6 +10,7 @@ import PdfImportDialog from '@/components/library/PdfImportDialog.vue'
 import { formatCount, formatDate } from '@/lib/format'
 import { splitParagraphs, truncate } from '@/lib/text'
 import { isTauri } from '@/lib/tauri'
+import { UNFILED_KEY, readExpanded, writeExpanded } from '@/lib/volumeCollapse'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import type { Book, Chapter, Volume } from '@/lib/types'
 
@@ -42,6 +43,24 @@ const editingChapter = ref<Chapter | null>(null)
 const deletingChapter = ref<Chapter | null>(null)
 const busyDelete = ref(false)
 
+/** Open/closed chapter lists per volume, remembered per book. */
+const expandedVolumes = ref<Record<string, boolean>>({})
+
+function syncExpanded() {
+  const ids = volumes.value.map((v) => v.id)
+  if (chaptersOf('').length > 0) ids.push(UNFILED_KEY)
+  expandedVolumes.value = readExpanded(bookId.value, ids)
+}
+
+function isExpanded(key: string): boolean {
+  return expandedVolumes.value[key] === true
+}
+
+function toggleVolume(key: string) {
+  expandedVolumes.value = { ...expandedVolumes.value, [key]: !isExpanded(key) }
+  writeExpanded(bookId.value, expandedVolumes.value)
+}
+
 const splitResult = computed(() => splitParagraphs(form.value.text))
 const canSave = computed(() => form.value.title.trim().length > 0 && splitResult.value.length > 0)
 
@@ -67,6 +86,7 @@ async function load() {
     book.value = await store.getBook(bookId.value)
     volumes.value = await store.listVolumes(bookId.value)
     chapters.value = await store.listChapters(bookId.value)
+    syncExpanded()
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -341,12 +361,25 @@ function chaptersOf(volumeId: string): Chapter[] {
       <!-- Volumes with their chapters -->
       <section v-for="volume in volumes" :key="volume.id" class="mt-6">
         <div class="flex items-center justify-between gap-3">
-          <h2 class="flex min-w-0 items-center gap-2 text-sm font-semibold">
-            <span class="chip chip-accent shrink-0">Volume {{ volume.idx + 1 }}</span>
-            <span class="truncate">{{ volume.title }}</span>
-            <span class="shrink-0 text-xs font-normal text-text-muted">
-              · {{ formatCount(chaptersOf(volume.id).length, 'chapter') }}
-            </span>
+          <h2 class="flex min-w-0 items-center text-sm font-semibold">
+            <button
+              class="press flex min-w-0 items-center gap-2 rounded-full py-1 pl-1 pr-2 text-left hover:bg-surface-2"
+              :aria-expanded="isExpanded(volume.id)"
+              :aria-controls="`volume-${volume.id}-chapters`"
+              :title="isExpanded(volume.id) ? 'Hide the chapters of this volume' : 'Show the chapters of this volume'"
+              @click="toggleVolume(volume.id)"
+            >
+              <ChevronDown
+                :size="15"
+                class="shrink-0 text-text-muted transition-transform"
+                :class="isExpanded(volume.id) ? 'rotate-180' : ''"
+              />
+              <span class="chip chip-accent shrink-0">Volume {{ volume.idx + 1 }}</span>
+              <span class="truncate">{{ volume.title }}</span>
+              <span class="shrink-0 text-xs font-normal text-text-muted">
+                · {{ formatCount(chaptersOf(volume.id).length, 'chapter') }}
+              </span>
+            </button>
           </h2>
           <div class="flex shrink-0 items-center gap-1">
             <button
@@ -374,7 +407,22 @@ function chaptersOf(volumeId: string): Chapter[] {
           </div>
         </div>
 
-        <ol v-if="chaptersOf(volume.id).length > 0" class="mt-3 flex flex-col gap-3">
+        <p
+          v-if="!isExpanded(volume.id)"
+          class="mt-1 pl-8 text-xs text-text-muted"
+        >
+          {{
+            chaptersOf(volume.id).length > 0
+              ? `${formatCount(chaptersOf(volume.id).length, 'chapter')} hidden. Tap the volume title to show them.`
+              : 'Empty volume. Tap the title to open it.'
+          }}
+        </p>
+
+        <ol
+          v-if="isExpanded(volume.id) && chaptersOf(volume.id).length > 0"
+          :id="`volume-${volume.id}-chapters`"
+          class="mt-3 flex flex-col gap-3"
+        >
           <li v-for="chapter in chaptersOf(volume.id)" :key="chapter.id">
             <div class="card press group flex items-stretch gap-1 p-2 hover:border-marmalade/60 hover:shadow-sm">
               <button
@@ -413,15 +461,33 @@ function chaptersOf(volumeId: string): Chapter[] {
             </div>
           </li>
         </ol>
-        <div v-else class="mt-3 rounded-2xl border border-dashed border-border px-4 py-6 text-center text-xs text-text-muted">
+        <div
+          v-else-if="isExpanded(volume.id)"
+          class="mt-3 rounded-2xl border border-dashed border-border px-4 py-6 text-center text-xs text-text-muted"
+        >
           This volume has no chapters yet.
         </div>
       </section>
 
       <!-- Chapters without a volume (from older data) -->
       <section v-if="chaptersOf('').length > 0" class="mt-6">
-        <h2 class="text-sm font-semibold text-text-muted">Chapters without a volume</h2>
-        <ol class="mt-3 flex flex-col gap-3">
+        <h2 class="flex items-center text-sm font-semibold text-text-muted">
+          <button
+            class="press flex items-center gap-2 rounded-full py-1 pl-1 pr-2 text-left hover:bg-surface-2"
+            :aria-expanded="isExpanded(UNFILED_KEY)"
+            aria-controls="unfiled-chapters"
+            @click="toggleVolume(UNFILED_KEY)"
+          >
+            <ChevronDown
+              :size="15"
+              class="shrink-0 transition-transform"
+              :class="isExpanded(UNFILED_KEY) ? 'rotate-180' : ''"
+            />
+            Chapters without a volume
+            <span class="text-xs font-normal">· {{ formatCount(chaptersOf('').length, 'chapter') }}</span>
+          </button>
+        </h2>
+        <ol v-if="isExpanded(UNFILED_KEY)" id="unfiled-chapters" class="mt-3 flex flex-col gap-3">
           <li v-for="chapter in chaptersOf('')" :key="chapter.id">
             <div class="card press group flex items-stretch gap-1 p-2 hover:border-marmalade/60 hover:shadow-sm">
               <button

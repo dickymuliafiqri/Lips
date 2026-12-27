@@ -101,19 +101,20 @@ const ARBO_OMAR_VOICES: &[CatalogVoice] = &[CatalogVoice {
     gender: Some("male"),
 }];
 
-/// Supertonic 3 has 10 preset voices (F1-F5, M1-M5); every voice reads every
-/// language the model supports.
+/// Supertonic 3 has 10 preset voices (F1-F5, M1-M5). Every voice reads every
+/// language the model supports (31 languages incl. Indonesian and English);
+/// the voice only changes the timbre, not the language coverage.
 const SUPERTONIC_VOICES: &[CatalogVoice] = &[
-    CatalogVoice { id: "F1", name: "F1", language: "en", gender: Some("female") },
-    CatalogVoice { id: "F2", name: "F2", language: "en", gender: Some("female") },
-    CatalogVoice { id: "F3", name: "F3", language: "en", gender: Some("female") },
-    CatalogVoice { id: "F4", name: "F4", language: "en", gender: Some("female") },
-    CatalogVoice { id: "F5", name: "F5", language: "en", gender: Some("female") },
-    CatalogVoice { id: "M1", name: "M1", language: "en", gender: Some("male") },
-    CatalogVoice { id: "M2", name: "M2", language: "en", gender: Some("male") },
-    CatalogVoice { id: "M3", name: "M3", language: "en", gender: Some("male") },
-    CatalogVoice { id: "M4", name: "M4", language: "en", gender: Some("male") },
-    CatalogVoice { id: "M5", name: "M5", language: "en", gender: Some("male") },
+    CatalogVoice { id: "F1", name: "F1 · female", language: "multi", gender: Some("female") },
+    CatalogVoice { id: "F2", name: "F2 · female", language: "multi", gender: Some("female") },
+    CatalogVoice { id: "F3", name: "F3 · female", language: "multi", gender: Some("female") },
+    CatalogVoice { id: "F4", name: "F4 · female", language: "multi", gender: Some("female") },
+    CatalogVoice { id: "F5", name: "F5 · female", language: "multi", gender: Some("female") },
+    CatalogVoice { id: "M1", name: "M1 · male", language: "multi", gender: Some("male") },
+    CatalogVoice { id: "M2", name: "M2 · male", language: "multi", gender: Some("male") },
+    CatalogVoice { id: "M3", name: "M3 · male", language: "multi", gender: Some("male") },
+    CatalogVoice { id: "M4", name: "M4 · male", language: "multi", gender: Some("male") },
+    CatalogVoice { id: "M5", name: "M5 · male", language: "multi", gender: Some("male") },
 ];
 
 /// Supertonic 3 model files (Supertone/supertonic-3, onnx/).

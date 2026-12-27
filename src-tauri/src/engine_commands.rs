@@ -33,6 +33,123 @@ impl Default for DownloadState {
     }
 }
 
+/// Rate limiter for voice previews: one preview per 1.5 s.
+#[derive(Default)]
+pub struct PreviewGate(pub std::sync::Mutex<Option<std::time::Instant>>);
+
+impl PreviewGate {
+    const MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1500);
+
+    /// Returns `Ok(())` when a preview may start now, reserving the slot.
+    pub fn try_acquire(&self) -> Result<(), String> {
+        let mut guard = self.lock();
+        if let Some(last) = *guard {
+            if last.elapsed() < Self::MIN_INTERVAL {
+                return Err("please wait a moment before the next preview".into());
+            }
+        }
+        *guard = Some(std::time::Instant::now());
+        Ok(())
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<std::time::Instant>> {
+        match self.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+/// Fixed sample sentences for voice previews, picked by engine language.
+pub fn preview_text(languages: &[String]) -> &'static str {
+    if languages.iter().any(|l| l == "id") {
+        "Halo! Ini contoh suara untuk novelmu. Selamat mendengarkan."
+    } else {
+        "Hello! This is a sample of the voice. Enjoy your audiobook."
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoicePreview {
+    pub audio_file: String,
+    pub duration_ms: u64,
+    pub voice_id: String,
+}
+
+/// Synthesizes a short sample with one voice of an installed engine, for the
+/// preview button on the Engines / Setup pages.
+#[tauri::command]
+pub async fn preview_voice(
+    app: tauri::AppHandle,
+    loader: State<'_, std::sync::Arc<EngineLoader>>,
+    generation: State<'_, GenerationGate>,
+    preview: State<'_, PreviewGate>,
+    engine_id: String,
+    voice_id: String,
+) -> CmdResult<VoicePreview> {
+    if generation.0.lock().map(|g| g.is_some()).unwrap_or(false) {
+        return Err("generation is running".into());
+    }
+    preview.try_acquire()?;
+
+    let data_dir = app_data(&app)?;
+    let engine_dir = store::engine_dir(&data_dir, &engine_id);
+    let manifest = EngineManifest::read(&engine_dir)
+        .map_err(|e| format!("engine {engine_id}: {e}"))?;
+    let known = manifest.voices.iter().any(|v| v.id == voice_id);
+    if !known {
+        return Err(format!("unknown voice for {engine_id}: {voice_id}"));
+    }
+    let loader_arc = loader.inner().clone();
+    let sample = preview_text(&manifest.languages);
+    let preview_dir = data_dir.join("previews");
+    std::fs::create_dir_all(&preview_dir)
+        .map_err(|e| format!("create {}: {e}", preview_dir.display()))?;
+    let safe_name = format!(
+        "{}-{}.wav",
+        engine_id.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_', "_"),
+        voice_id.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_', "_")
+    );
+    let out_path = preview_dir.join(safe_name);
+
+    let request = SynthRequest {
+        text: sample.to_string(),
+        voice_id: voice_id.clone(),
+        speed: 1.0,
+        out_path: out_path.clone(),
+        effort: Effort::Low,
+    };
+    let engine_dir2 = engine_dir.clone();
+    let manifest2 = manifest.clone();
+    let synth = tokio::task::spawn_blocking(move || -> CmdResult<u64> {
+        loader_arc
+            .ensure_loaded(&manifest2, &engine_dir2)
+            .map_err(|e| e.to_string())?;
+        let result = loader_arc
+            .with_loaded(|engine| engine.synth(request))
+            .map_err(|e| e.to_string())?;
+        Ok(result.duration_ms)
+    })
+    .await
+    .map_err(|e| format!("preview task: {e}"))??;
+
+    logging::with_context(
+        Level::Info,
+        "lips::tts",
+        "voice preview synthesized",
+        serde_json::json!({
+            "engineId": engine_id, "voiceId": voice_id,
+            "durationMs": synth, "audioFile": out_path.to_string_lossy(),
+        }),
+    );
+    Ok(VoicePreview {
+        audio_file: out_path.to_string_lossy().to_string(),
+        duration_ms: synth,
+        voice_id,
+    })
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogEntry {
@@ -398,6 +515,8 @@ pub async fn delete_engine(
     }
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     store::delete_engine_rows(&conn, &engine_id)?;
+    // The saved default voice of a deleted engine would never be used again.
+    crate::engine::voice::clear_default_voice(&conn, &engine_id)?;
     let remaining: i64 = conn
         .query_row("SELECT COUNT(*) FROM engines WHERE is_default = 1", [], |r| r.get(0))
         .unwrap_or(0);
@@ -541,17 +660,54 @@ pub async fn get_segment_effort(app: tauri::AppHandle, segment_id: String) -> Cm
     Ok(effort)
 }
 
-fn pick_voice(manifest: &EngineManifest, voice_id: Option<&str>) -> String {
-    if let Some(v) = voice_id {
-        if manifest.voices.iter().any(|voice| voice.id == v) {
-            return v.to_string();
-        }
+fn pick_voice(conn: &Connection, manifest: &EngineManifest, voice_id: Option<&str>) -> String {
+    let saved = crate::engine::voice::get_default_voice(conn, &manifest.id);
+    crate::engine::voice::resolve_voice(manifest, saved.as_deref(), voice_id)
+}
+
+/// Voices of one installed engine, with the saved default and availability.
+#[tauri::command]
+pub async fn list_engine_voices(
+    app: tauri::AppHandle,
+    engine_id: String,
+) -> CmdResult<Vec<crate::engine::voice::EngineVoiceInfo>> {
+    let data_dir = app_data(&app)?;
+    let dir = store::engine_dir(&data_dir, &engine_id);
+    let manifest = EngineManifest::read(&dir).map_err(|e| format!("engine {engine_id}: {e}"))?;
+    let conn = open_worker_db(&app)?;
+    let saved = crate::engine::voice::get_default_voice(&conn, &engine_id);
+    Ok(crate::engine::voice::list_voices(&manifest, &dir, saved.as_deref()))
+}
+
+/// Reads the saved default voice of an engine.
+#[tauri::command]
+pub async fn get_default_voice(app: tauri::AppHandle, engine_id: String) -> CmdResult<Option<String>> {
+    let conn = open_worker_db(&app)?;
+    Ok(crate::engine::voice::get_default_voice(&conn, &engine_id))
+}
+
+/// Saves (or clears, with an empty id) the default voice of an engine.
+#[tauri::command]
+pub async fn set_default_voice(
+    app: tauri::AppHandle,
+    engine_id: String,
+    voice_id: String,
+) -> CmdResult<()> {
+    let data_dir = app_data(&app)?;
+    let dir = store::engine_dir(&data_dir, &engine_id);
+    let manifest = EngineManifest::read(&dir).map_err(|e| format!("engine {engine_id}: {e}"))?;
+    if !voice_id.trim().is_empty() && !manifest.voices.iter().any(|v| v.id == voice_id) {
+        return Err(format!("unknown voice for {engine_id}: {voice_id}"));
     }
-    manifest
-        .voices
-        .first()
-        .map(|v| v.id.clone())
-        .unwrap_or_else(|| "speaker_0".into())
+    let conn = open_worker_db(&app)?;
+    crate::engine::voice::set_default_voice(&conn, &engine_id, &voice_id)?;
+    logging::with_context(
+        Level::Info,
+        "lips::tts",
+        "default voice changed",
+        serde_json::json!({ "engineId": engine_id, "voiceId": voice_id }),
+    );
+    Ok(())
 }
 
 /// Effort maps to VITS sampling noise: lower noise is steadier and more
@@ -643,7 +799,8 @@ pub async fn update_chapter_options(
     let now = chrono::Utc::now().timestamp_millis();
     let changed = conn
         .execute(
-            "UPDATE segments SET engine_id = ?1, voice_id = ?2,
+            "UPDATE segments SET engine_id = COALESCE(?1, engine_id),
+                    voice_id = COALESCE(?2, voice_id),
                     effort = COALESCE(?3, effort), status = 'pending', updated_at = ?4
              WHERE chapter_id = ?5",
             rusqlite::params![engine_id, voice_id, effort, now, chapter_id],
@@ -804,7 +961,7 @@ fn synth_one(
     let result = (|| -> CmdResult<(u64, u32, String, String)> {
         let manifest = EngineManifest::read(&engine_dir)
             .map_err(|e| format!("engine {engine_id}: {e}"))?;
-        let voice_id = pick_voice(&manifest, segment.voice_id.as_deref());
+        let voice_id = pick_voice(conn, &manifest, segment.voice_id.as_deref());
 
         let rel_path = format!("audio/{}/{}.wav", segment.chapter_id, segment.idx);
         let out_path = data_dir.join(&rel_path);

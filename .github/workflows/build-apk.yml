@@ -96,6 +96,7 @@ jobs:
               "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
               "android.permission.POST_NOTIFICATIONS",
               "android.permission.WAKE_LOCK",
+              "android.permission.REQUEST_INSTALL_PACKAGES",
           ]
           lines = []
           for perm in perms:
@@ -118,6 +119,10 @@ jobs:
             android:name=".LipsGenerationService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+          <service
+            android:name=".LipsUpdateService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
           '''
               src = src.replace("</application>", service + "</application>", 1)
           # Dialog sheets must stay above the keyboard: resize the activity
@@ -130,6 +135,18 @@ jobs:
               )
           manifest.write_text(src)
           print("manifest patched")
+          # FileProvider needs the updates/ cache folder for APK installs.
+          fp = Path("src-tauri/gen/android/app/src/main/res/xml/file_paths.xml")
+          if fp.exists():
+              fpsrc = fp.read_text()
+              if 'name="updates"' not in fpsrc:
+                  fpsrc = fpsrc.replace(
+                      "</paths>",
+                      '  <cache-path name="updates" path="updates/" />\n</paths>',
+                      1,
+                  )
+                  fp.write_text(fpsrc)
+              print(fpsrc)
           PY
           grep -n "LipsMediaService\|FOREGROUND_SERVICE" src-tauri/gen/android/app/src/main/AndroidManifest.xml
           ls src-tauri/gen/android/app/src/main/java/com/lips/audiobook/
@@ -183,6 +200,23 @@ jobs:
           PY
           grep -n "signingConfig" app/build.gradle.kts
 
+      - name: Check tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          APP_VERSION="$(python3 -c 'import json;print(json.load(open("src-tauri/tauri.conf.json"))["version"])')"
+          CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          echo "tag=$TAG_VERSION app=$APP_VERSION cargo=$CARGO_VERSION"
+          if [ "$TAG_VERSION" != "$APP_VERSION" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match src-tauri/tauri.conf.json version ${APP_VERSION}. Bump the version before tagging."
+            exit 1
+          fi
+          if [ "$CARGO_VERSION" != "$APP_VERSION" ]; then
+            echo "::error::src-tauri/Cargo.toml version ${CARGO_VERSION} does not match ${APP_VERSION}."
+            exit 1
+          fi
+
       - name: Build APK (signed release, arm64 only)
         env:
           # C dependencies (sqlite, lame, zstd, ...) must be position independent
@@ -199,19 +233,26 @@ jobs:
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | head -n 3
           done
 
-      - name: Collect artifacts
+      - name: Collect artifact
         shell: bash
         run: |
+          # One APK per release, named after the app version: Lips-arm64-v0.1.2.apk
+          APP_VERSION="$(python3 -c 'import json;print(json.load(open("src-tauri/tauri.conf.json"))["version"])')"
           mkdir -p artifacts
-          for APK in $(find src-tauri/gen/android -name "*release*.apk"); do
-            cp "$APK" "artifacts/$(basename "$APK" | sed 's/-release/-v${{ github.run_number }}-release/')"
-          done
+          mapfile -t APKS < <(find src-tauri/gen/android -name "*release*.apk" | sort)
+          if [ "${#APKS[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one release APK, found ${#APKS[@]}: ${APKS[*]}"
+            exit 1
+          fi
+          cp "${APKS[0]}" "artifacts/Lips-arm64-v${APP_VERSION}.apk"
+          (cd artifacts && sha256sum ./*.apk > SHA256SUMS.txt)
           ls -la artifacts
+          cat artifacts/SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
         with:
           name: lips-apk
-          path: artifacts/*.apk
+          path: artifacts/*
           if-no-files-found: error
 
       - name: Generate release notes and update CHANGELOG
@@ -242,19 +283,31 @@ jobs:
           git commit -m "chore(changelog): update for $TAG [skip ci]"
           git push origin HEAD:master
 
-      - name: Attach APKs to a release
+      - name: Publish release with a single APK
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          APP_VERSION="$(python3 -c 'import json;print(json.load(open("src-tauri/tauri.conf.json"))["version"])')"
+          TITLE="Lips v${APP_VERSION} (arm64)"
           if [ -s release-notes.md ]; then
-            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Lips $TAG" --notes-file release-notes.md
-            gh release edit "$TAG" --notes-file release-notes.md
+            NOTES_FILE=release-notes.md
           else
-            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Lips $TAG" --notes "Automatic APK build from ${GITHUB_SHA}
-
-            Split per ABI build (arm64-v8a only for now). Install the APK matching your device."
+            printf 'Automatic APK build from %s\n\narm64-v8a only. Install Lips-arm64-v%s.apk.\n' \
+              "$GITHUB_SHA" "$APP_VERSION" > fallback-notes.md
+            NOTES_FILE=fallback-notes.md
           fi
-          gh release upload "$TAG" artifacts/*.apk --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # One APK per release: drop every asset from earlier runs first.
+            for ASSET in $(gh release view "$TAG" --json assets -q '.assets[].name'); do
+              echo "removing old asset: $ASSET"
+              gh release delete-asset "$TAG" "$ASSET" --yes
+            done
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE"
+          fi
+          gh release upload "$TAG" artifacts/Lips-arm64-v"$APP_VERSION".apk artifacts/SHA256SUMS.txt --clobber
+          gh release view "$TAG" --json assets -q '.assets[].name'

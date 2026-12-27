@@ -15,6 +15,7 @@ import {
   Monitor,
   Moon,
   PlayCircle,
+  RefreshCw,
   RotateCcw,
   ScrollText,
   ShieldCheck,
@@ -24,6 +25,7 @@ import {
 import { useTheme } from '@/composables/useTheme'
 import { loadReadingSettings, useReadingSettings } from '@/composables/useSettings'
 import { useMetadataStore } from '@/stores/metadata'
+import { useUpdateStore } from '@/stores/update'
 import {
   isNativePlayerAvailable,
   nativeOpenAppSettings,
@@ -38,6 +40,7 @@ const router = useRouter()
 const theme = useTheme()
 const reading = useReadingSettings()
 const metadata = useMetadataStore()
+const update = useUpdateStore()
 const nativeAvailable = ref(false)
 const whatsNewOpen = ref(false)
 
@@ -285,6 +288,30 @@ const FORMAT_OPTIONS = [
     <section class="card mt-4 p-5">
       <h2 class="font-semibold">About</h2>
       <div class="mt-2 flex flex-col divide-y divide-border">
+        <button class="press flex w-full items-center gap-3 py-3 text-left" @click="update.openDialog()">
+          <RefreshCw :size="17" class="shrink-0 text-text-muted" />
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-medium">Updates</span>
+            <span class="block text-xs text-text-muted">
+              {{
+                update.status === 'checking'
+                  ? 'Checking…'
+                  : update.updateAvailable
+                    ? `v${update.info?.latestVersion} is available`
+                    : update.status === 'up-to-date'
+                      ? 'You are on the latest version'
+                      : update.status === 'error'
+                        ? 'Could not check for updates'
+                        : 'Check for a newer version'
+              }}
+            </span>
+          </span>
+          <span
+            v-if="update.hasUnseenUpdate"
+            class="h-2 w-2 shrink-0 rounded-full bg-marmalade"
+            aria-label="Update available"
+          />
+        </button>
         <button class="press flex w-full items-center gap-3 py-3 text-left" @click="whatsNewOpen = true">
           <Megaphone :size="17" class="shrink-0 text-text-muted" />
           <span class="min-w-0 flex-1">

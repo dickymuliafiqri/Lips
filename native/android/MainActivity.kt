@@ -100,6 +100,33 @@ class MainActivity : TauriActivity() {
     } catch (_: Exception) {}
   }
 
+  // ---------- app updates ----------
+
+  fun startUpdateService(text: String) {
+    try {
+      val intent = LipsUpdateService.startIntent(this, text)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        startForegroundService(intent)
+      } else {
+        startService(intent)
+      }
+    } catch (e: Exception) {
+      LipsLog.log(this, "error", "lips::update", "failed to start update service", mapOf(
+        "error" to (e.message ?: e.toString())))
+    }
+  }
+
+  fun stopUpdateService() {
+    try {
+      stopService(Intent(this, LipsUpdateService::class.java))
+    } catch (_: Exception) {}
+  }
+
+  /** Returns "" on success or a machine-readable reason (see UpdateInstaller). */
+  fun installApk(path: String): String = UpdateInstaller.install(this, path)
+
+  fun canInstallApk(): Boolean = UpdateInstaller.canInstall(this)
+
   fun getGenerationProgress(): String {
     val progress = LipsGenerationService.lastProgress
     return if (!LipsGenerationService.isRunning || progress == null) {
@@ -240,6 +267,22 @@ class NativeBridge(private val activity: MainActivity) {
   fun openAppSettings() {
     activity.openAppSettings()
   }
+
+  @JavascriptInterface
+  fun startUpdateService(text: String) {
+    activity.startUpdateService(text)
+  }
+
+  @JavascriptInterface
+  fun stopUpdateService() {
+    activity.stopUpdateService()
+  }
+
+  @JavascriptInterface
+  fun installApk(path: String): String = activity.installApk(path)
+
+  @JavascriptInterface
+  fun canInstallApk(): Boolean = activity.canInstallApk()
 
   @JavascriptInterface
   fun log(level: String, target: String, message: String, contextJson: String?) {

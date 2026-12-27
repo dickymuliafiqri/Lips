@@ -6,8 +6,10 @@ pub mod catalog;
 pub mod manifest;
 pub mod phonemize;
 pub mod piper;
+pub mod speech_text;
 pub mod store;
 pub mod supertonic;
+pub mod voice;
 
 use std::{
     path::{Path, PathBuf},

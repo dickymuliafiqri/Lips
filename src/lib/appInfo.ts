@@ -11,13 +11,14 @@ export interface AppRelease {
 
 export const APP_RELEASES: AppRelease[] = [
   {
-    version: '0.1.2',
+    version: '0.1.3',
     date: '2026-12-27',
     highlights: [
-      'The launcher icon is now the Lips lips mark, on every Android launcher.',
+      'Check for updates inside the app: read the release notes, download the APK and install it.',
+      'One APK per release, named after the version (Lips-arm64-v0.1.3.apk), with a SHA-256 checksum.',
+      'The launcher icon is the Lips lips mark, on every Android launcher.',
       'Dialogs sit above the keyboard and respect the screen safe areas.',
       'Support and About sections in Settings, with links to Trakteer, the changelog and the releases.',
-      'Plain-language labels across the app, for example "Make chapter audio" instead of "Generate chapter".',
     ],
   },
   {
@@ -42,4 +43,4 @@ export const APP_RELEASES: AppRelease[] = [
   },
 ]
 
-export const APP_VERSION = '0.1.2'
+export const APP_VERSION = '0.1.3'

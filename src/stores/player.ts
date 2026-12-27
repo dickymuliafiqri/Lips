@@ -22,6 +22,10 @@ export interface PlayerTrack {
   text: string
   audioFile: string
   durationMs: number | null
+  /** engine that rendered this paragraph, when known */
+  engineId?: string | null
+  /** voice that rendered this paragraph, when known */
+  voiceId?: string | null
   /** changes whenever the segment is re-rendered, used to bust webview audio cache */
   updatedAt: number
 }
@@ -108,6 +112,8 @@ export const usePlayerStore = defineStore('player', () => {
         text: s.text,
         audioFile: audioFiles[s.id],
         durationMs: s.durationMs,
+        engineId: s.engineId,
+        voiceId: s.voiceId,
         updatedAt: s.updatedAt,
       }))
     setQueue(tracks, startAt)

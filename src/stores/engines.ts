@@ -1,12 +1,14 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { convertFileSrc } from '@tauri-apps/api/core'
 import { call, isTauri } from '@/lib/tauri'
 import { logger } from '@/lib/logger'
 import { nativeStartKeepAlive, nativeStopKeepAlive } from '@/lib/nativePlayer'
 import type {
   CatalogEntry,
   DownloadProgress,
+  EngineVoiceInfo,
   InstalledEngine,
   SetupState,
 } from '@/lib/types'
@@ -18,6 +20,8 @@ export const useEnginesStore = defineStore('engines', () => {
   const setupState = ref<SetupState>({ setupDone: false, hasEngine: false })
   const loading = ref(false)
   const error = ref<string | null>(null)
+  /** Voices per engine id, loaded on demand. */
+  const voices = ref<Record<string, EngineVoiceInfo[]>>({})
 
   let unlisteners: UnlistenFn[] = []
 
@@ -93,6 +97,54 @@ export const useEnginesStore = defineStore('engines', () => {
     await loadInstalled()
   }
 
+  /** Loads (or reloads) the voice list of an installed engine. */
+  async function loadVoices(engineId: string) {
+    if (!engineId || !isTauri()) return []
+    try {
+      const list = await call<EngineVoiceInfo[]>('list_engine_voices', { engineId })
+      voices.value = { ...voices.value, [engineId]: list }
+      return list
+    } catch (e) {
+      logger.warn('lips::engines', 'failed to load engine voices', {
+        engineId,
+        error: String(e),
+      })
+      return []
+    }
+  }
+
+  /** Saves the preferred voice for an engine and refreshes its list. */
+  async function setDefaultVoice(engineId: string, voiceId: string) {
+    logger.info('lips::engines', 'default voice changed', { engineId, voiceId })
+    await call<void>('set_default_voice', { engineId, voiceId })
+    await loadVoices(engineId)
+  }
+
+  /**
+   * Synthesizes a short sample of a voice and plays it.
+   * Returns false when the preview failed (the error is logged).
+   */
+  async function previewVoice(engineId: string, voiceId: string): Promise<boolean> {
+    if (!isTauri()) return false
+    try {
+      const result = await call<{ audioFile: string; durationMs: number }>('preview_voice', {
+        engineId,
+        voiceId,
+      })
+      const audio = new Audio(`${convertFileSrc(result.audioFile)}?t=${Date.now()}`)
+      await audio.play()
+      logger.info('lips::engines', 'voice preview played', {
+        engineId,
+        voiceId,
+        durationMs: result.durationMs,
+      })
+      return true
+    } catch (e) {
+      logger.warn('lips::engines', 'voice preview failed', { engineId, voiceId, error: String(e) })
+      return false
+    }
+  }
+
   async function finishSetup() {
     await call<void>('set_setup_done', { done: true })
     setupState.value = { ...setupState.value, setupDone: true }
@@ -135,6 +187,7 @@ export const useEnginesStore = defineStore('engines', () => {
     setupState,
     loading,
     error,
+    voices,
     installedIds,
     defaultEngine,
     hasEngine,
@@ -147,6 +200,9 @@ export const useEnginesStore = defineStore('engines', () => {
     cancel,
     remove,
     setDefault,
+    loadVoices,
+    setDefaultVoice,
+    previewVoice,
     finishSetup,
     attachListeners,
     detachListeners,

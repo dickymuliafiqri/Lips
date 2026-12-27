@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ArrowRight, Check, Download, Globe, Languages, X } from 'lucide-vue-next'
 import { useEnginesStore } from '@/stores/engines'
 import { formatBytes } from '@/lib/format'
+import EngineVoices from '@/components/engines/EngineVoices.vue'
 import type { CatalogEntry } from '@/lib/types'
 
 const router = useRouter()
@@ -189,6 +190,15 @@ function percent(engineId: string) {
                 {{ formatBytes(engines.downloads[engine.id]?.total) }}
               </span>
             </div>
+          </div>
+
+          <div v-if="engines.installedIds.has(engine.id)" class="mt-3 border-t border-border pt-3">
+            <div class="mb-1.5 text-[11px] font-semibold text-text-muted">Pick a voice</div>
+            <EngineVoices
+              :engine-id="engine.id"
+              :installed="true"
+              :catalog-voices="engine.voices"
+            />
           </div>
         </li>
       </ul>

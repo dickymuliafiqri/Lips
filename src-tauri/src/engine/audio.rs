@@ -1,6 +1,6 @@
 //! Text preprocessing and 16-bit PCM WAV output.
 
-use super::{engine_err, EngineResult};
+use super::{engine_err, speech_text, EngineResult};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use std::path::Path;
 
@@ -87,6 +87,37 @@ pub fn normalize_text(raw: &str) -> String {
     cleaned.trim().to_string()
 }
 
+/// Abbreviations that must not end a sentence when followed by a capital word.
+const ABBREVIATIONS: &[&str] = &[
+    "mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "vs", "etc", "no", "vol", "ch",
+    "e.g", "i.e", "a.m", "p.m", "u.s", "dll", "dsb", "dkk", "yth",
+];
+
+fn ends_with_abbreviation(text: &str) -> bool {
+    let trimmed = text.trim_end();
+    let Some(body) = trimmed.strip_suffix('.') else {
+        return false;
+    };
+    let word: String = body
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphabetic() || *c == '.')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let lower = word.to_lowercase();
+    if ABBREVIATIONS.contains(&lower.as_str()) {
+        return true;
+    }
+    // Single-letter initials ("A.") or short dotted initials ("J.K.").
+    let letters: String = lower.chars().filter(|c| c.is_alphabetic()).collect();
+    lower.starts_with(|c: char| c.is_alphabetic())
+        && !lower.contains('.')
+        && letters.len() == 1
+        && word.chars().all(|c| c.is_uppercase())
+}
+
 /// Splits normalized text into sentence chunks, each ending with punctuation.
 pub fn split_sentences(text: &str) -> Vec<String> {
     let mut sentences: Vec<String> = Vec::new();
@@ -97,6 +128,17 @@ pub fn split_sentences(text: &str) -> Vec<String> {
         let ch = chars[i];
         current.push(ch);
         if matches!(ch, '.' | '!' | '?') {
+            // Decimal numbers ("3.14") and abbreviations ("Mr.", "e.g.") do
+            // not end a sentence.
+            let inside_number = ch == '.'
+                && i > 0
+                && chars[i - 1].is_ascii_digit()
+                && chars.get(i + 1).map(|c| c.is_ascii_digit()).unwrap_or(false);
+            let after_abbreviation = ch == '.' && ends_with_abbreviation(&current);
+            if inside_number || after_abbreviation {
+                i += 1;
+                continue;
+            }
             // Absorb closing quotes/brackets and trailing spaces.
             let mut j = i + 1;
             while j < chars.len() && matches!(chars[j], '"' | '\'' | ')' | ']' | '}' | ' ') {
@@ -106,7 +148,7 @@ pub fn split_sentences(text: &str) -> Vec<String> {
                 j += 1;
             }
             let trimmed = current.trim();
-            if !trimmed.is_empty() {
+            if trimmed.chars().any(|c| c.is_alphanumeric()) {
                 sentences.push(ensure_terminal(trimmed));
             }
             current.clear();
@@ -116,7 +158,7 @@ pub fn split_sentences(text: &str) -> Vec<String> {
         i += 1;
     }
     let rest = current.trim();
-    if !rest.is_empty() {
+    if rest.chars().any(|c| c.is_alphanumeric()) {
         sentences.push(ensure_terminal(rest));
     }
 
@@ -163,9 +205,13 @@ fn hard_wrap(text: &str, max: usize) -> Vec<String> {
     parts
 }
 
-/// Full preprocessing pipeline for one segment.
+/// Full preprocessing pipeline for one segment: speech normalization (ellipsis,
+/// repeated punctuation, symbols) then sentence splitting.
 pub fn text_to_sentences(raw: &str) -> Vec<String> {
-    split_sentences(&normalize_text(raw))
+    let lang = speech_text::SpeechLang::detect(raw);
+    let speech = speech_text::normalize_for_speech(raw, lang);
+    let normalized = normalize_text(&speech);
+    split_sentences(&normalized)
 }
 
 /// Writes mono 16-bit PCM WAV. Returns frames written.
@@ -223,7 +269,6 @@ mod tests {
         let out = normalize_text("Halo\u{2026}  dunia \u{2014} apakabar?");
         assert_eq!(out, "Halo... dunia - apakabar?");
     }
-
     #[test]
     fn drops_markup_and_urls() {
         let out = normalize_text("<b>Lihat</b> https://example.com/x sekarang");
@@ -243,6 +288,41 @@ mod tests {
     fn splits_sentences_with_terminal_punctuation() {
         let sentences = split_sentences("Satu. Dua! Tiga");
         assert_eq!(sentences, vec!["Satu.", "Dua!", "Tiga."]);
+    }
+
+    #[test]
+    fn ellipsis_does_not_create_empty_sentences() {
+        let sentences = text_to_sentences("Aku tidak tahu... benar-benar tidak.");
+        assert_eq!(sentences, vec!["Aku tidak tahu, benar-benar tidak."]);
+        assert!(sentences.iter().all(|s| s.chars().any(|c| c.is_alphanumeric())));
+    }
+
+    #[test]
+    fn ellipsis_at_the_end_is_one_sentence() {
+        let sentences = text_to_sentences("Halo...");
+        assert_eq!(sentences, vec!["Halo."]);
+        let sentences = text_to_sentences("Hmm....");
+        assert_eq!(sentences, vec!["Hmm."]);
+    }
+
+    #[test]
+    fn repeated_bang_and_question_collapse() {
+        let sentences = text_to_sentences("Wow!!! Serius!? Ya??");
+        assert_eq!(sentences, vec!["Wow!", "Serius?", "Ya?"]);
+    }
+
+    #[test]
+    fn does_not_split_decimals_or_abbreviations() {
+        let sentences = split_sentences("Nilainya 3.14 kali lipat. Selesai.");
+        assert_eq!(sentences, vec!["Nilainya 3.14 kali lipat.", "Selesai."]);
+        let sentences = split_sentences("Mr. Smith pergi ke pasar.");
+        assert_eq!(sentences, vec!["Mr. Smith pergi ke pasar."]);
+    }
+
+    #[test]
+    fn symbols_are_normalized_before_splitting() {
+        let sentences = text_to_sentences("Diskon 50% & bonus ★ hari ini.");
+        assert_eq!(sentences, vec!["Diskon 50 persen dan bonus hari ini."]);
     }
 
     #[test]

@@ -44,6 +44,33 @@ export interface CoverResult {
   contentType: string
 }
 
+/* ---- auto update ---- */
+
+export interface UpdateInfo {
+  currentVersion: string
+  latestVersion: string
+  updateAvailable: boolean
+  title: string
+  notes: string
+  publishedAt: string
+  releaseUrl: string
+  apkName: string
+  apkUrl: string
+  apkSize: number
+  sha256: string | null
+}
+
+export interface UpdateDownloadResult {
+  path: string
+  bytes: number
+  sha256: string
+}
+
+export interface UpdateDownloadProgress {
+  downloaded: number
+  total: number
+}
+
 export interface Chapter {
   id: string
   bookId: string
@@ -114,6 +141,11 @@ export interface EngineVoice {
   name: string
   language: string
   gender: string | null
+}
+
+export interface EngineVoiceInfo extends EngineVoice {
+  isDefault: boolean
+  isAvailable: boolean
 }
 
 export interface InstalledEngine {
