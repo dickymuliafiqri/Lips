@@ -19,6 +19,18 @@ the machine-generated release log.
 
 
 
+
+
+## [v0.1.3] - 2026-12-27
+
+### Added
+
+- auto update, voice selector, collapsible volumes, speech text normalization (`464ca65`)
+
+### Fixed
+
+- raw string delimiter in update tests (`70f9caa`)
+
 ## [v0.1.2] - 2026-12-27
 
 ### Fixed
