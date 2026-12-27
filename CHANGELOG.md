@@ -16,6 +16,18 @@ sections below (starting with `[0.1.0]`); the per-build
 
 ## [Unreleased]
 
+
+
+## [apk-62f968d] - 2026-12-27
+
+### Added
+
+- complete CHANGELOG and auto-generate release sections in CI (`f33e4f3`)
+
+### Chores
+
+- trigger release build (`62f968d`)
+
 ## [0.1.0] - 2026-12-27
 
 First complete release of Lips: a local audiobook generator (paste or import
