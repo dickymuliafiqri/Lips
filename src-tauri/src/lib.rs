@@ -4,6 +4,8 @@ pub mod engine_commands;
 pub mod export_commands;
 pub mod log_commands;
 pub mod logging;
+pub mod metadata;
+pub mod metadata_commands;
 
 use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V6, SCHEMA_V7};
 use engine::EngineLoader;
@@ -108,6 +110,7 @@ pub fn run() {
             app.manage(commands::GenerationGate::default());
             app.manage(std::sync::Arc::new(EngineLoader::new(engine::EngineRegistry::builtin())));
             app.manage(std::sync::Arc::new(engine_commands::DownloadState::default()));
+            app.manage(std::sync::Arc::new(metadata::MetadataSearch::new()));
             Ok(())
         })
         .on_window_event(|_window, event| {
@@ -172,6 +175,8 @@ pub fn run() {
             log_commands::export_logs,
             log_commands::log_frontend,
             log_commands::log_native,
+            metadata_commands::metadata_search,
+            metadata_commands::metadata_sources,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lips");
