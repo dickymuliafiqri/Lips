@@ -134,7 +134,9 @@ def main() -> int:
     prev_tag = os.environ.get("PREV_TAG") or None
     if not prev_tag:
         tags = [
-            t for t in git("tag", "--list", "apk-*", "--sort=-creatordate").splitlines() if t and t != tag
+            t
+            for t in git("tag", "--list", "apk-*", "v*", "--sort=-creatordate").splitlines()
+            if t and t != tag
         ]
         prev_tag = tags[0] if tags else None
 
@@ -142,7 +144,7 @@ def main() -> int:
     section = build_section(tag, release_date, commits)
 
     notes = (
-        f"# Lips APK {sha[:7]}\n\n"
+        f"# Lips {tag}\n\n"
         "Automatic APK build from "
         f"https://github.com/dickymuliafiqri/Lips/commit/{sha}\n\n"
         "Split per ABI build (arm64-v8a only for now). Install the APK matching your device.\n\n"

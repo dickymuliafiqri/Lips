@@ -5,14 +5,15 @@ All notable changes to Lips are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-**How releases work:** every push to `master` builds a signed APK and cuts a
-GitHub Release tagged `apk-<sha7>`. During that build, CI generates a new
-section for the release from the commits since the previous release tag,
-prepends it to this file (right under `[Unreleased]`), commits it back as
-`chore(changelog): update for <tag> [skip ci]`, and uses that section as the
-GitHub Release body. Curated, human-written summaries live in the versioned
-sections below (starting with `[0.1.0]`); the per-build
-`## [apk-<sha7>] - <date>` sections are the machine-generated release log.
+**How releases work:** cutting a new version means pushing a tag
+(`v<major>.<minor>.<patch>`, or a legacy `apk-<sha7>` tag). Only then does CI
+run: it builds the signed APK, generates a section for the release from the
+commits since the previous tag, prepends it to this file (right under
+`[Unreleased]`), commits it back as `chore(changelog): update for <tag>`
+[with the skip-ci marker], and uses that section as the GitHub Release body.
+Curated, human-written summaries live in the versioned sections below
+(starting with `[0.1.0]`); the per-release `## [<tag>] - <date>` sections are
+the machine-generated release log.
 
 ## [Unreleased]
 
