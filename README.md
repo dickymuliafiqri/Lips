@@ -1,50 +1,52 @@
 <p align="center">
-  <img src="src-tauri/icons/lips-anime-icon-1024.png" width="112" alt="Ikon Lips">
+  <img src="src-tauri/icons/lips-anime-icon-1024.png" width="112" alt="Lips icon">
 </p>
 
 # Lips
 
-Lips mengubah teks novel menjadi audiobook yang bisa didengarkan di HP. Kamu tempel teks, pilih file `.txt`, atau impor satu volume PDF, lalu Lips membacanya paragraf demi paragraf dengan suara buatan di perangkatmu sendiri.
+**English** | [Bahasa Indonesia](README.id.md)
+
+Lips turns novel text into an audiobook you can listen to on your phone. Paste text, pick a `.txt` file, or import a whole volume as a PDF, and Lips reads it aloud paragraph by paragraph with voices that run on your own device.
 
 <p align="center">
-  <img src="assets/3.jpg" width="300" alt="Rak novel di Lips">
-  <img src="assets/2.jpg" width="300" alt="Halaman novel dengan cover, sinopsis, dan tombol Import PDF">
-  <img src="assets/1.jpg" width="300" alt="Pencarian judul untuk mengisi metadata novel">
+  <img src="assets/3.jpg" width="300" alt="Your novel shelf in Lips">
+  <img src="assets/2.jpg" width="300" alt="Novel page with cover, synopsis, and Import PDF button">
+  <img src="assets/1.jpg" width="300" alt="Title search that fills novel metadata">
 </p>
 
 <p align="center">
-  Rak novel &nbsp;·&nbsp; Halaman novel &nbsp;·&nbsp; Pencarian metadata judul
+  Your shelf &nbsp;·&nbsp; Novel page &nbsp;·&nbsp; Title metadata search
 </p>
 
-## Cara memakai
+## How to use
 
-1. **Tambah novel.** Ketik judulnya. Pilih satu hasil pencarian agar cover, pengarang, dan sinopsis terisi otomatis, atau isi sendiri kalau tidak ketemu.
-2. **Buat volume, lalu tambah chapter.** Isi chapter dengan menempel teks atau memilih file `.txt`. Untuk satu volume utuh, pakai tombol **Import PDF** di halaman novel. PDF akan dipecah menjadi beberapa chapter sesuai daftar isinya.
-3. **Pilih suara.** Buka halaman **Engines**, lalu unduh satu mesin suara. Supertonic adalah pilihan yang direkomendasikan untuk bahasa Indonesia dan Inggris. Selama pengunduhan perlu internet; setelah itu Lips bekerja offline.
-4. **Generate, lalu dengarkan.** Tekan tombol generate dan tunggu sampai paragraf selesai dibuat. Layar boleh mati: notifikasi di status bar menampilkan progres, dan player melanjutkan ke paragraf berikutnya sendiri.
-5. **Ekspor bila perlu.** Satu chapter atau satu buku bisa disimpan menjadi file MP3 atau WAV.
+1. **Add a novel.** Type its title. Pick a search result and Lips fills in the cover, author, and synopsis for you, or type them yourself if nothing matches.
+2. **Create a volume, then add chapters.** Fill a chapter by pasting text or choosing a `.txt` file. For a whole volume, use **Import PDF** on the novel page. The PDF is split into chapters following its own table of contents.
+3. **Pick a voice.** Open **Engines** and download one voice model. Supertonic is the recommended pick for Indonesian and English. You need internet for this one download; after that, Lips works offline.
+4. **Generate, then listen.** Press generate and wait for the paragraphs to finish. Your screen can stay off: a notification in the status bar shows progress, and the player moves to the next paragraph by itself.
+5. **Export if you want a file.** Save one chapter or a whole book as MP3 or WAV.
 
-## Fitur utama
+## Features
 
-- Bahasa Indonesia dan Inggris, dengan beberapa pilihan suara.
-- Posisi terakhir didengar disimpan per chapter, jadi kamu bisa lanjut dari paragraf terakhir.
-- Kecepatan dengar bisa diatur dari 0,5× sampai 2,5×.
-- Impor PDF per volume, dengan pratinjau daftar chapter sebelum teks ditulis.
-- Halaman **Logs** mencatat aktivitas aplikasi. Kalau ada kendala, catatan itu bisa diekspor dan dikirim untuk diperiksa.
+- Indonesian and English voices, with several to choose from.
+- Your last position is saved per chapter, so you can resume from the last paragraph.
+- Listening speed adjusts from 0.5× to 2.5×.
+- PDF import per volume, with a preview of the chapter list before anything is written.
+- A **Logs** page records what the app did. If something goes wrong, you can export those notes and send them for a closer look.
 
-## Unduh
+## Download
 
-Rilis terbaru ada di [GitHub Releases](https://github.com/dickymuliafiqri/Lips/releases/latest). Saat ini tersedia APK Android arm64.
+The latest release is on [GitHub Releases](https://github.com/dickymuliafiqri/Lips/releases/latest). An Android arm64 APK is available now.
 
-Isi novel dan audio tersimpan di perangkatmu. Pencarian metadata mengirim judul yang kamu ketik ke Open Library, AniList, atau WebNovel untuk mengambil cover dan keterangan buku. Setiap model suara punya lisensi sendiri; kreditnya ditampilkan di halaman Engines.
+Your novel text and audio stay on your device. Title searches for metadata send the title you typed to Open Library, AniList, or WebNovel to fetch the cover and book details. Each voice model carries its own license; credits are shown on the Engines page.
 
-## Untuk pengembang
+## For developers
 
-Lips dibangun dengan Tauri 2, Vue 3, dan SQLite. Model suara berjalan di dalam aplikasi (bukan layanan server), jadi tidak ada Python di sisi pengguna.
+Lips is built with Tauri 2, Vue 3, and SQLite. Voice models run inside the app rather than on a server, so end users never need Python.
 
 ```bash
 pnpm install
 pnpm tauri dev
 ```
 
-Detail rilis per versi ada di [CHANGELOG.md](CHANGELOG.md), dan rencana pengembangan ada di [PLAN.md](PLAN.md).
+Release notes per version live in [CHANGELOG.md](CHANGELOG.md), and the development plan is in [PLAN.md](PLAN.md).
