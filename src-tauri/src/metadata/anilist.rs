@@ -128,7 +128,8 @@ pub async fn search(
     let response = client
         .post(ENDPOINT)
         .header("Accept", "application/json")
-        .json(&payload)
+        .header("Content-Type", "application/json")
+        .body(payload.to_string())
         .send()
         .await
         .map_err(|e| format!("anilist request: {e}"))?;

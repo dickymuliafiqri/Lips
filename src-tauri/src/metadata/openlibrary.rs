@@ -143,7 +143,7 @@ mod tests {
         assert_eq!(item.language.as_deref(), Some("en"));
         assert_eq!(item.genres, vec!["Fantasy", "Adventure"]);
         assert_eq!(item.external_url.as_deref(), Some("https://openlibrary.org/works/OL28158667W"));
-        assert!(item.description.unwrap().starts_with("A kid named Light"));
+        assert!(item.description.as_deref().unwrap().starts_with("A kid named Light"));
     }
 
     #[test]
