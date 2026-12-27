@@ -939,6 +939,7 @@ pub async fn delete_book(app: tauri::AppHandle, db: State<'_, Db>, id: String) -
     conn.execute("DELETE FROM books WHERE id = ?1", [&id])
         .map_err(|e| e.to_string())?;
     drop(conn);
+    let chapter_count = chapter_ids.len();
     for chapter_id in chapter_ids {
         remove_chapter_audio(&data_dir, &chapter_id);
     }
@@ -946,7 +947,7 @@ pub async fn delete_book(app: tauri::AppHandle, db: State<'_, Db>, id: String) -
         Level::Info,
         "lips::library",
         "book deleted",
-        serde_json::json!({ "bookId": id, "chapters": chapter_ids.len() }),
+        serde_json::json!({ "bookId": id, "chapters": chapter_count }),
     );
     Ok(())
 }
