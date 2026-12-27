@@ -326,7 +326,7 @@ const FORMAT_OPTIONS = [
           <Info :size="17" class="shrink-0 text-text-muted" />
           <span class="min-w-0 flex-1">
             <span class="block text-sm font-medium">Lips</span>
-            <span class="block text-xs text-text-muted">Version {{ APP_VERSION }} · made by an0ym</span>
+            <span class="block text-xs text-text-muted">Version {{ APP_VERSION }} · made by dickymuliafiqri</span>
           </span>
         </div>
       </div>

@@ -110,7 +110,7 @@ function tapLogo() {
       </div>
 
       <div class="mt-auto px-3 pt-6 text-[11px] leading-relaxed text-text-muted">
-        v0.1.0<br />The files stay on your phone.
+        v0.1.2<br />The files stay on your phone.
       </div>
     </aside>
 
