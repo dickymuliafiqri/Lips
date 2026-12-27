@@ -17,13 +17,17 @@ the machine-generated release log.
 
 ## [Unreleased]
 
-
-
-
-
 ## [v0.1.0] - 2026-12-27
 
-- No notable changes.
+### Documentation
+
+- friendly README with app preview screenshots (`b08049e`)
+- English default with Bahasa Indonesia translation (`bd10aed`)
+- mimic marmalade-tts-android layout in English and Indonesian (`d7cd485`)
+
+### Continuous Integration
+
+- build and publish only on version tags (`e82e153`)
 
 ## [apk-62f968d] - 2026-12-27
 
