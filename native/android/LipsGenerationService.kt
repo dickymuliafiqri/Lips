@@ -253,9 +253,6 @@ class LipsGenerationService : Service() {
       .setWhen(startedAt)
       .setUsesChronometer(true)
       .setProgress(total.coerceAtLeast(0), processed.coerceAtLeast(0), total <= 0)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      builder.setShowBadge(false)
-    }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
       @Suppress("DEPRECATION")
       builder.setDefaults(0)
