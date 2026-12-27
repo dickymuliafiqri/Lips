@@ -246,9 +246,7 @@ onBeforeUnmount(() => {
         <div class="eyebrow">{{ total }} entries · ring buffer</div>
         <h1 class="font-display mt-1 text-3xl font-semibold md:text-4xl">Logs</h1>
         <p class="mt-1 max-w-2xl text-xs leading-relaxed text-text-muted">
-          Every subsystem writes here with standard RFC 5424 severities (emerg · alert · crit ·
-          error · warn · notice · info · debug), from the Rust backend, the frontend and the Android
-          service. Export to trace a problem outside the app.
+          The backend, the interface and the Android service all write here, using standard RFC 5424 severities (emerg · alert · crit · error · warn · notice · info · debug). Export the log to trace a problem outside the app.
         </p>
       </div>
       <div class="flex items-center gap-1.5">
@@ -301,7 +299,7 @@ onBeforeUnmount(() => {
         <input
           v-model="search"
           class="w-full rounded-xl border border-border bg-surface py-2 pl-8 pr-3 text-xs text-text placeholder:text-text-muted"
-          placeholder="Search message, target or context…"
+          placeholder="Search message, target or details…"
           @input="onSearchInput"
         />
       </label>

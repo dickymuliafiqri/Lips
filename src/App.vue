@@ -81,7 +81,7 @@ function tapLogo() {
         </div>
         <div>
           <div class="font-display text-xl font-semibold leading-none">Lips</div>
-          <div class="mt-1 text-[11px] uppercase tracking-[0.14em] text-text-muted">Audiobook studio</div>
+          <div class="mt-1 text-[11px] uppercase tracking-[0.14em] text-text-muted">Audiobook maker</div>
         </div>
       </button>
 
@@ -106,11 +106,11 @@ function tapLogo() {
         <div class="mb-1 font-semibold text-text">Shortcuts</div>
         <div class="flex justify-between py-0.5"><span>Add novel</span><kbd>Library</kbd></div>
         <div class="flex justify-between py-0.5"><span>Play / pause</span><kbd>Space</kbd></div>
-        <div class="flex justify-between py-0.5"><span>Next segment</span><kbd>→</kbd></div>
+        <div class="flex justify-between py-0.5"><span>Next paragraph</span><kbd>→</kbd></div>
       </div>
 
       <div class="mt-auto px-3 pt-6 text-[11px] leading-relaxed text-text-muted">
-        v0.1.0<br />Everything stays on this device.
+        v0.1.0<br />The files stay on your phone.
       </div>
     </aside>
 

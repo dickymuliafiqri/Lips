@@ -57,7 +57,7 @@ function clear() {
       <input
         :value="modelValue"
         class="field !pl-9"
-        :placeholder="placeholder ?? 'Search a title to fill metadata…'"
+        :placeholder="placeholder ?? 'Search a title to fill in cover, author and synopsis…'"
         autocomplete="off"
         @input="onInput"
       />
@@ -91,7 +91,7 @@ function clear() {
         v-else-if="metadata.results.length === 0 && metadata.searched"
         class="px-4 py-3 text-xs text-text-muted"
       >
-        No matches. You can still type the title and author by hand.
+        No matches. You can still type the title and author yourself.
       </div>
       <button
         v-for="suggestion in metadata.results"

@@ -110,6 +110,14 @@ jobs:
             android:foregroundServiceType="dataSync" />
           '''
               src = src.replace("</application>", service + "</application>", 1)
+          # Dialog sheets must stay above the keyboard: resize the activity
+          # window instead of panning it.
+          if "windowSoftInputMode" not in src:
+              src = src.replace(
+                  'android:name=".MainActivity"',
+                  'android:name=".MainActivity"\n            android:windowSoftInputMode="adjustResize"',
+                  1,
+              )
           manifest.write_text(src)
           print("manifest patched")
           PY

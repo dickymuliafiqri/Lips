@@ -56,10 +56,10 @@ const duplicateVolume = computed(() => {
 
 const strategyLabel: Record<string, string> = {
   outline: "Split by the PDF's built-in table of contents (bookmarks).",
-  font: 'Split by large-style chapter headings (no usable bookmarks found).',
+  font: 'Split by large chapter headings (no usable bookmarks found).',
   'printed-toc': 'Split by the printed table of contents page.',
-  patterns: 'Split by chapter-heading patterns (no table of contents found).',
-  none: 'No chapters could be detected in this PDF.',
+  patterns: 'Split by chapter heading patterns (no table of contents found).',
+  none: 'No chapters could be found in this PDF.',
 }
 
 function paragraphEstimate(index: number): number {
@@ -147,7 +147,7 @@ async function confirm() {
           </label>
           <p v-if="duplicateVolume" class="flex items-start gap-2 rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
             <AlertTriangle :size="14" class="mt-0.5 shrink-0" />
-            A volume named “{{ volumeLabel }}” already exists in this book. Importing will create a duplicate.
+            A volume named “{{ volumeLabel }}” already exists in this book. Importing adds a second one with the same name.
           </p>
           <p class="text-xs text-text-muted">{{ strategyLabel[preview.strategy] ?? preview.strategy }}</p>
           <div

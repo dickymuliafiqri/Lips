@@ -110,8 +110,7 @@ function percent(engineId: string) {
       </div>
       <h1 class="font-display mt-5 text-4xl font-semibold tracking-tight">Welcome to Lips</h1>
       <p class="mt-2 max-w-lg text-sm leading-relaxed text-text-muted">
-        Turn your novels into audiobooks, fully on this device. First, which languages do you read
-        most? That picks the voices to install.
+        Turn novels into audiobooks on this phone. Which languages do you read most? That picks the voices to install.
       </p>
 
       <div class="mt-6 grid gap-3 sm:grid-cols-2">
@@ -152,8 +151,7 @@ function percent(engineId: string) {
     <section v-else-if="step === 'engines'" class="rise">
       <h1 class="font-display text-3xl font-semibold tracking-tight">Pick your voices</h1>
       <p class="mt-1 text-sm text-text-muted">
-        Models come from Hugging Face and are stored on this device. Add or remove them later in
-        Engines.
+        Voices are downloaded from Hugging Face and stored on this phone. You can add or remove them later in Engines.
       </p>
 
       <ul class="mt-6 flex flex-col gap-3">
@@ -224,8 +222,8 @@ function percent(engineId: string) {
       <p class="mt-2 max-w-md text-sm text-text-muted">
         {{
           engines.hasEngine
-            ? 'Voices are installed. Add a novel, create a volume, add a chapter, then press Generate.'
-            : 'You can look around now. Generate stays disabled until you install a voice in Engines.'
+            ? 'Voices are installed. Add a novel, create a volume, add a chapter, then press Make chapter audio.'
+            : 'You can look around now. Generating stays disabled until you install a voice in Engines.'
         }}
       </p>
       <button class="btn-primary press mt-8" @click="finish">

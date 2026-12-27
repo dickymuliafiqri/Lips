@@ -167,7 +167,7 @@ function endDrag() {
         <div class="relative flex items-center justify-center">
           <button
             class="press flex items-center gap-1 rounded-full px-2 py-1.5 text-[11px] font-semibold text-text-muted hover:bg-surface-2"
-            title="Playback speed (drag the tilt)"
+            title="Playback speed (drag to change)"
             :aria-expanded="speedOpen"
             @click="speedOpen = !speedOpen"
           >
@@ -211,7 +211,7 @@ function endDrag() {
               <span>{{ MAX_SPEED }}×</span>
             </div>
             <button class="press mt-2 w-full rounded-full bg-surface-2 py-1 text-[11px] font-semibold text-text-muted hover:text-text" @click="resetSpeed">
-              Reset to 1×
+              Back to 1×
             </button>
           </div>
         </div>

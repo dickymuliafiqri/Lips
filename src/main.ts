@@ -34,6 +34,20 @@ window.addEventListener('beforeunload', () => {
   void flush()
 })
 
+// Track the visible viewport (keyboard included) so bottom sheets stay above
+// the on-screen keyboard instead of hiding their buttons under it.
+function trackViewportHeight() {
+  const apply = () => {
+    const height = window.visualViewport?.height ?? window.innerHeight
+    document.documentElement.style.setProperty('--app-height', `${Math.round(height)}px`)
+  }
+  apply()
+  window.visualViewport?.addEventListener('resize', apply)
+  window.visualViewport?.addEventListener('scroll', apply)
+  window.addEventListener('resize', apply)
+}
+trackViewportHeight()
+
 // Initialize the theme before mounting so the first paint is correct.
 useTheme()
 

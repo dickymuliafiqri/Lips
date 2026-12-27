@@ -126,7 +126,7 @@ async function handleSetDefault(engineId: string) {
     </div>
 
     <div v-else-if="filteredCatalog.length === 0" class="mt-8 rounded-2xl border border-dashed border-border px-4 py-10 text-center text-sm text-text-muted">
-      No engine for this language yet. Try another language.
+      No voice for this language yet. Pick another language.
     </div>
 
     <ul v-else class="mt-5 flex flex-col gap-2.5">
@@ -232,7 +232,7 @@ async function handleSetDefault(engineId: string) {
             <button
               class="flex h-5 w-5 items-center justify-center rounded-full bg-surface text-text-muted opacity-50"
               disabled
-              title="Voice preview available after install"
+              title="Preview is available after installing"
             >
               <Play :size="10" />
             </button>
@@ -249,7 +249,7 @@ async function handleSetDefault(engineId: string) {
         @click="showOthers = !showOthers"
       >
         <ChevronDown :size="14" :class="showOthers ? 'rotate-180 transition-transform' : 'transition-transform'" />
-        {{ showOthers ? 'Hide other engines' : `Show other engines (${others.length})` }}
+        {{ showOthers ? 'Hide other voices' : `Show other voices (${others.length})` }}
       </button>
 
       <ul v-if="showOthers" class="mt-3 flex flex-col gap-2.5">
@@ -350,7 +350,7 @@ async function handleSetDefault(engineId: string) {
               <button
                 class="flex h-5 w-5 items-center justify-center rounded-full bg-surface text-text-muted opacity-50"
                 disabled
-                title="Voice preview available after install"
+                title="Preview is available after installing"
               >
                 <Play :size="10" />
               </button>
@@ -361,7 +361,7 @@ async function handleSetDefault(engineId: string) {
     </div>
 
     <p class="mt-6 flex items-center gap-1.5 text-[11px] text-text-muted">
-      <Check :size="12" /> Engines run fully on this device. Install adds the model files to app storage; models stay in the catalog after deletion so you can reinstall anytime.
+      <Check :size="12" /> Voices run on this phone. Install puts the model files in app storage; they stay in the list after you delete them, so you can install again later.
     </p>
   </div>
 </template>

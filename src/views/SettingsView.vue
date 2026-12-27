@@ -1,6 +1,26 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { Moon, Sun, Monitor, Gauge, Timer, PlayCircle, FileDown, RotateCcw, BatteryCharging, Bell, BookSearch } from 'lucide-vue-next'
+import { useRouter } from 'vue-router'
+import {
+  Bell,
+  BatteryCharging,
+  BookSearch,
+  Bug,
+  Coffee,
+  FileDown,
+  Gauge,
+  Heart,
+  Info,
+  Megaphone,
+  Monitor,
+  Moon,
+  PlayCircle,
+  RotateCcw,
+  ScrollText,
+  ShieldCheck,
+  Sun,
+  Timer,
+} from 'lucide-vue-next'
 import { useTheme } from '@/composables/useTheme'
 import { loadReadingSettings, useReadingSettings } from '@/composables/useSettings'
 import { useMetadataStore } from '@/stores/metadata'
@@ -10,11 +30,23 @@ import {
   nativeOpenBatterySettings,
   nativeOpenNotificationSettings,
 } from '@/lib/nativePlayer'
+import { openExternal } from '@/lib/links'
+import { APP_VERSION } from '@/lib/appInfo'
+import WhatsNewDialog from '@/components/common/WhatsNewDialog.vue'
 
+const router = useRouter()
 const theme = useTheme()
 const reading = useReadingSettings()
 const metadata = useMetadataStore()
 const nativeAvailable = ref(false)
+const whatsNewOpen = ref(false)
+
+const REPO_URL = 'https://github.com/dickymuliafiqri/Lips'
+const AUTHOR_URL = 'https://github.com/dickymuliafiqri'
+const DONATE_URL = 'https://trakteer.id/dickymuliafiqri'
+const ISSUES_URL = `${REPO_URL}/issues/new`
+const RELEASES_URL = `${REPO_URL}/releases`
+const CHANGELOG_URL = `${REPO_URL}/blob/master/CHANGELOG.md`
 
 onMounted(() => {
   void loadReadingSettings()
@@ -71,7 +103,7 @@ const FORMAT_OPTIONS = [
         <Gauge :size="16" :stroke-width="1.8" class="text-text-muted" />
         <h2 class="font-semibold">Default playback speed</h2>
       </div>
-      <p class="mt-0.5 text-xs text-text-muted">Used when a player session starts.</p>
+      <p class="mt-0.5 text-xs text-text-muted">Used when playback starts.</p>
       <div class="mt-3 flex flex-wrap gap-1.5">
         <button
           v-for="speed in SPEED_OPTIONS"
@@ -90,7 +122,7 @@ const FORMAT_OPTIONS = [
         <Timer :size="16" :stroke-width="1.8" class="text-text-muted" />
         <h2 class="font-semibold">Pause between paragraphs</h2>
       </div>
-      <p class="mt-0.5 text-xs text-text-muted">Silence inserted between paragraphs when exporting.</p>
+      <p class="mt-0.5 text-xs text-text-muted">Silence added between paragraphs when exporting.</p>
       <div class="mt-3 flex flex-wrap gap-1.5">
         <button
           v-for="gap in GAP_OPTIONS"
@@ -128,7 +160,7 @@ const FORMAT_OPTIONS = [
           <PlayCircle :size="16" :stroke-width="1.8" class="text-text-muted" />
           <div>
             <h2 class="font-semibold">Autoplay next chapter</h2>
-            <p class="mt-0.5 text-xs text-text-muted">Keep reading when the current chapter finishes.</p>
+            <p class="mt-0.5 text-xs text-text-muted">Keep going when the current chapter finishes.</p>
           </div>
         </div>
         <button
@@ -152,8 +184,7 @@ const FORMAT_OPTIONS = [
         <h2 class="font-semibold">Metadata sources</h2>
       </div>
       <p class="mt-0.5 text-xs text-text-muted">
-        Used when you add a novel to suggest cover, author and description. Searches run inside
-        the app (Rust), never in a browser.
+        Used when you add a novel, to suggest cover, author and synopsis. Searches run inside the app, not in a browser.
       </p>
       <div class="mt-3 flex flex-col divide-y divide-border">
         <div
@@ -191,10 +222,7 @@ const FORMAT_OPTIONS = [
     <section v-if="nativeAvailable" class="card mt-4 p-5">
       <h2 class="font-semibold">Background playback &amp; generation</h2>
       <p class="mt-0.5 text-xs leading-relaxed text-text-muted">
-        Lips keeps a foreground service running while a chapter generates or plays, so Android does
-        not freeze it when the screen turns off. Some manufacturers (Xiaomi/HyperOS, Oppo, Vivo)
-        also need autostart allowed and battery restrictions lifted for Lips — otherwise the system
-        may still stop long jobs.
+        While a chapter is being made or played, Lips runs a foreground service so Android keeps it alive with the screen off. On Xiaomi/HyperOS, Oppo and Vivo you may also need to allow autostart and remove battery restrictions, otherwise the system can still stop long jobs.
       </p>
       <div class="mt-3 flex flex-wrap gap-1.5">
         <button class="btn-ghost press !py-2 !text-xs" @click="nativeOpenBatterySettings">
@@ -221,5 +249,89 @@ const FORMAT_OPTIONS = [
         <RotateCcw :size="13" /> Reset defaults
       </button>
     </section>
+
+    <!-- Support -->
+    <section class="card mt-4 p-5">
+      <h2 class="font-semibold">Support</h2>
+      <p class="mt-0.5 text-xs text-text-muted">
+        Lips is free and has no ads. Feedback, a report or a tip all help.
+      </p>
+      <div class="mt-2 flex flex-col divide-y divide-border">
+        <button class="press flex w-full items-center gap-3 py-3 text-left" @click="openExternal(DONATE_URL)">
+          <Coffee :size="17" class="shrink-0 text-text-muted" />
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-medium">Support development</span>
+            <span class="block text-xs text-text-muted">Buy me a coffee on Trakteer</span>
+          </span>
+        </button>
+        <button class="press flex w-full items-center gap-3 py-3 text-left" @click="openExternal(AUTHOR_URL)">
+          <Heart :size="17" class="shrink-0 text-text-muted" />
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-medium">More from the author</span>
+            <span class="block text-xs text-text-muted">Other projects on GitHub</span>
+          </span>
+        </button>
+        <button class="press flex w-full items-center gap-3 py-3 text-left" @click="openExternal(ISSUES_URL)">
+          <Bug :size="17" class="shrink-0 text-text-muted" />
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-medium">Report a bug</span>
+            <span class="block text-xs text-text-muted">Open an issue on GitHub. Attach an exported log if you can.</span>
+          </span>
+        </button>
+      </div>
+    </section>
+
+    <!-- About -->
+    <section class="card mt-4 p-5">
+      <h2 class="font-semibold">About</h2>
+      <div class="mt-2 flex flex-col divide-y divide-border">
+        <button class="press flex w-full items-center gap-3 py-3 text-left" @click="whatsNewOpen = true">
+          <Megaphone :size="17" class="shrink-0 text-text-muted" />
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-medium">What's new</span>
+            <span class="block text-xs text-text-muted">Highlights of the latest version</span>
+          </span>
+        </button>
+        <button class="press flex w-full items-center gap-3 py-3 text-left" @click="router.push('/logs')">
+          <ScrollText :size="17" class="shrink-0 text-text-muted" />
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-medium">Logs</span>
+            <span class="block text-xs text-text-muted">What the app did, with export</span>
+          </span>
+        </button>
+        <button class="press flex w-full items-center gap-3 py-3 text-left" @click="openExternal(REPO_URL)">
+          <ShieldCheck :size="17" class="shrink-0 text-text-muted" />
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-medium">Source code and privacy</span>
+            <span class="block text-xs text-text-muted">
+              Open source. Text and audio stay on this phone; only title searches and voice downloads use the network
+            </span>
+          </span>
+        </button>
+        <button class="press flex w-full items-center gap-3 py-3 text-left" @click="openExternal(CHANGELOG_URL)">
+          <Info :size="17" class="shrink-0 text-text-muted" />
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-medium">Changelog</span>
+            <span class="block text-xs text-text-muted">Every release and its notes</span>
+          </span>
+        </button>
+        <button class="press flex w-full items-center gap-3 py-3 text-left" @click="openExternal(RELEASES_URL)">
+          <FileDown :size="17" class="shrink-0 text-text-muted" />
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-medium">Releases</span>
+            <span class="block text-xs text-text-muted">Download the latest APK</span>
+          </span>
+        </button>
+        <div class="flex items-center gap-3 py-3">
+          <Info :size="17" class="shrink-0 text-text-muted" />
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-medium">Lips</span>
+            <span class="block text-xs text-text-muted">Version {{ APP_VERSION }} · made by an0ym</span>
+          </span>
+        </div>
+      </div>
+    </section>
   </div>
+
+  <WhatsNewDialog :open="whatsNewOpen" @close="whatsNewOpen = false" />
 </template>

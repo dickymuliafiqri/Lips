@@ -189,7 +189,7 @@ async function submitImport() {
   <div class="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-10">
     <header class="flex items-end justify-between gap-4">
       <div>
-        <div class="eyebrow">Your shelf</div>
+        <div class="eyebrow">Saved novels</div>
         <h1 class="font-display mt-1 text-3xl font-semibold md:text-4xl">Library</h1>
       </div>
       <button class="btn-primary press" @click="openImport()">
@@ -228,13 +228,13 @@ async function submitImport() {
         <BookAudio :size="28" :stroke-width="1.8" />
       </div>
       <h2 class="font-display mt-4 text-xl font-semibold">
-        {{ store.search ? 'Nothing matches that search' : 'The shelf is empty' }}
+        {{ store.search ? 'No novel matches that search' : 'No novels yet' }}
       </h2>
       <p class="mt-1 max-w-sm text-sm text-text-muted">
         {{
           store.search
-            ? 'Try another title or author.'
-            : 'Add a novel to start. Then create volumes, and add chapters with their text inside each volume.'
+            ? 'Try a different title or author.'
+            : 'Add a novel first, then a volume, then a chapter with its text.'
         }}
       </p>
       <button v-if="!store.search" class="btn-primary press mt-6" @click="openImport()">
@@ -302,7 +302,7 @@ async function submitImport() {
           <div>
             <h2 class="font-display text-xl font-semibold">{{ editingBook ? 'Edit novel' : 'Add novel' }}</h2>
             <p class="mt-0.5 text-xs text-text-muted">
-              {{ editingBook ? 'Volumes and chapters stay untouched.' : 'Search a title to fill the metadata automatically, or type it yourself.' }}
+              {{ editingBook ? 'Volumes and chapters are not touched.' : 'Search a title to fill in cover, author and synopsis, or type them yourself.' }}
             </p>
           </div>
           <button class="rounded-full p-2 text-text-muted hover:bg-surface-2" @click="closeImport">
@@ -361,7 +361,7 @@ async function submitImport() {
             <textarea
               v-model="form.description"
               class="field min-h-24 resize-y"
-              placeholder="Short synopsis…"
+              placeholder="Short summary of the story…"
             />
           </label>
           <p v-if="saveError" class="rounded-xl bg-danger/10 px-3 py-2 text-sm text-danger">{{ saveError }}</p>
@@ -380,7 +380,7 @@ async function submitImport() {
   <ConfirmDialog
     :open="deletingBook !== null"
     title="Delete novel?"
-    :message="deletingBook ? `“${deletingBook.title}” and all its volumes, chapters and generated audio will be removed from this device. This cannot be undone.` : ''"
+    :message="deletingBook ? `“${deletingBook.title}” and all its volumes, chapters and generated audio will be deleted from this phone. You cannot undo this.` : ''"
     confirm-label="Delete novel"
     :busy="deleting"
     @confirm="confirmDeleteBook"

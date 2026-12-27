@@ -313,6 +313,10 @@ body {
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  /* Follow the visible viewport so the sheet stays above the keyboard. */
+  height: var(--app-height, 100dvh);
+  padding-top: calc(var(--safe-top) + 0.5rem);
+  padding-bottom: calc(var(--safe-bottom) + 0.5rem);
   background: color-mix(in srgb, #000 50%, transparent);
   backdrop-filter: blur(4px);
 }
@@ -320,19 +324,20 @@ body {
 @media (min-width: 640px) {
   .sheet-backdrop {
     align-items: center;
+    height: 100dvh;
     padding: 1.5rem;
   }
 }
 
 .sheet {
   display: flex;
-  max-height: 92vh;
+  max-height: 100%;
   width: 100%;
   max-width: 42rem;
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 1.5rem 1.5rem 0 0;
+  border-radius: 1.5rem;
   background: var(--surface);
   box-shadow: 0 24px 60px -20px rgb(0 0 0 / 0.45);
 }

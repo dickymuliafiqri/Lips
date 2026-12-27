@@ -55,7 +55,7 @@ function cancelRestart() {
       <div>
         <div class="eyebrow">Listen</div>
         <h1 class="font-display mt-1 text-3xl font-semibold md:text-4xl">Player</h1>
-        <p class="mt-1 text-sm text-text-muted">Everything you have queued, in one place.</p>
+        <p class="mt-1 text-sm text-text-muted">Everything in your queue, in one place.</p>
       </div>
       <div v-if="player.queue.length" class="flex items-center gap-1.5 text-xs text-text-muted">
         <span class="chip chip-muted">{{ player.queue.length }} paragraphs</span>
@@ -70,7 +70,7 @@ function cancelRestart() {
       <div class="flex h-14 w-14 items-center justify-center rounded-2xl bg-marmalade/15 text-marmalade-600">
         <ListMusic :size="26" :stroke-width="1.8" />
       </div>
-      <h2 class="font-display mt-4 text-xl font-semibold">Nothing queued</h2>
+      <h2 class="font-display mt-4 text-xl font-semibold">The queue is empty</h2>
       <p class="mt-1 max-w-md text-sm text-text-muted">
         Open a chapter and press play on any paragraph that is ready. It lands here and keeps playing down the chapter.
       </p>
@@ -120,7 +120,7 @@ function cancelRestart() {
   <RestartConfirmDialog
     :open="pendingRestartIndex !== null"
     title="Start from the beginning?"
-    message="This discards your saved place in this chapter. You will hear it again from the first paragraph instead of continuing where you left off."
+    message="This deletes your saved place in this chapter. Playback starts again at the first paragraph instead of continuing where you stopped."
     @confirm="confirmRestart"
     @cancel="cancelRestart"
   />

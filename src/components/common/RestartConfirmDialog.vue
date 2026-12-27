@@ -64,7 +64,7 @@ function onCancel() {
         <div v-else>
           <label class="mx-5 mb-1 mt-3 flex cursor-pointer items-start gap-2.5 rounded-2xl bg-surface-2/70 p-3 text-sm">
             <input v-model="aware" type="checkbox" class="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]" />
-            <span>I understand this starts the chapter from the beginning and discards my saved progress.</span>
+            <span>I understand this starts the chapter again from the first paragraph and deletes my saved progress.</span>
           </label>
           <div class="flex items-center justify-end gap-2 px-5 py-4">
             <button class="btn-ghost press !bg-transparent" @click="onCancel">Cancel</button>

@@ -185,7 +185,7 @@ async function onPdfPicked(event: Event) {
   if (!file || pdfParsing.value) return
   pdfParsing.value = true
   error.value = null
-  pdfParseProgress.value = 'Opening PDF…'
+  pdfParseProgress.value = 'Opening the PDF…'
   try {
     pdfPreview.value = await parsePdfFile(file, (done, total) => {
       pdfParseProgress.value = `Reading pages… ${done}/${total}`
@@ -315,7 +315,7 @@ function chaptersOf(volumeId: string): Chapter[] {
       {{ book.description }}
     </p>
 
-    <div v-if="loading" class="mt-8 text-sm text-text-muted">Opening volumes…</div>
+    <div v-if="loading" class="mt-8 text-sm text-text-muted">Loading volumes…</div>
     <div v-else-if="error" class="mt-6 rounded-2xl border border-danger/40 bg-danger/10 p-4 text-sm text-danger">
       {{ error }}
     </div>
@@ -330,7 +330,7 @@ function chaptersOf(volumeId: string): Chapter[] {
       </div>
       <h2 class="font-display mt-4 text-xl font-semibold">No volumes yet</h2>
       <p class="mt-1 max-w-sm text-sm text-text-muted">
-        A novel is made of volumes, and each volume holds chapters. Start with a volume.
+        Each novel holds volumes, and each volume holds chapters. Start with a volume.
       </p>
       <button class="btn-primary press mt-6" @click="openNewVolume">
         <FolderPlus :size="16" :stroke-width="2.4" /> Create first volume
@@ -387,7 +387,7 @@ function chaptersOf(volumeId: string): Chapter[] {
                 <div class="min-w-0 flex-1">
                   <div class="font-display truncate text-[17px] font-semibold">{{ chapter.title }}</div>
                   <div class="mt-1 flex items-center gap-2 text-xs text-text-muted">
-                    <span class="chip chip-muted">{{ formatCount(chapter.segmentCount, 'segment') }}</span>
+                    <span class="chip chip-muted">{{ formatCount(chapter.segmentCount, 'paragraph') }}</span>
                     <span>{{ formatDate(chapter.updatedAt) }}</span>
                   </div>
                 </div>
@@ -414,13 +414,13 @@ function chaptersOf(volumeId: string): Chapter[] {
           </li>
         </ol>
         <div v-else class="mt-3 rounded-2xl border border-dashed border-border px-4 py-6 text-center text-xs text-text-muted">
-          No chapters in this volume yet.
+          This volume has no chapters yet.
         </div>
       </section>
 
       <!-- Chapters without a volume (from older data) -->
       <section v-if="chaptersOf('').length > 0" class="mt-6">
-        <h2 class="text-sm font-semibold text-text-muted">Unfiled chapters</h2>
+        <h2 class="text-sm font-semibold text-text-muted">Chapters without a volume</h2>
         <ol class="mt-3 flex flex-col gap-3">
           <li v-for="chapter in chaptersOf('')" :key="chapter.id">
             <div class="card press group flex items-stretch gap-1 p-2 hover:border-marmalade/60 hover:shadow-sm">
@@ -434,7 +434,7 @@ function chaptersOf(volumeId: string): Chapter[] {
                 <div class="min-w-0 flex-1">
                   <div class="font-display truncate text-[17px] font-semibold">{{ chapter.title }}</div>
                   <div class="mt-1 flex items-center gap-2 text-xs text-text-muted">
-                    <span class="chip chip-muted">{{ formatCount(chapter.segmentCount, 'segment') }}</span>
+                    <span class="chip chip-muted">{{ formatCount(chapter.segmentCount, 'paragraph') }}</span>
                     <span>{{ formatDate(chapter.updatedAt) }}</span>
                   </div>
                 </div>
@@ -472,7 +472,7 @@ function chaptersOf(volumeId: string): Chapter[] {
           <div>
             <h2 class="font-display text-xl font-semibold">{{ editingChapter ? 'Edit chapter' : 'New chapter' }}</h2>
             <p class="mt-0.5 text-xs text-text-muted">
-              {{ editingChapter ? 'Changing the text re-splits it into new paragraphs and discards the current audio.' : `In ${book?.title || 'this novel'}` }}
+              {{ editingChapter ? 'If you change the text, it is split into new paragraphs and the current audio is deleted.' : `In ${book?.title || 'this novel'}` }}
             </p>
           </div>
           <button class="rounded-full p-2 text-text-muted hover:bg-surface-2" @click="closeDialog">
@@ -518,7 +518,7 @@ function chaptersOf(volumeId: string): Chapter[] {
           <div v-if="splitResult.length > 0" class="rounded-2xl border border-border bg-surface-2/60 p-4 text-sm">
             <div class="flex items-center justify-between font-semibold">
               <span>Split preview</span>
-              <span class="chip chip-accent">{{ formatCount(splitResult.length, 'segment') }}</span>
+              <span class="chip chip-accent">{{ formatCount(splitResult.length, 'paragraph') }}</span>
             </div>
             <ol class="mt-2 space-y-1.5 text-text-muted">
               <li v-for="(segment, index) in splitResult.slice(0, 4)" :key="index" class="flex gap-2">
@@ -560,7 +560,7 @@ function chaptersOf(volumeId: string): Chapter[] {
             <input v-model="volumeTitle" class="field" placeholder="Volume 1" @keyup.enter="submitVolume" />
           </label>
           <p class="mt-2 text-xs text-text-muted">
-            {{ editingVolume ? 'Only the title changes; its chapters stay put.' : 'A volume groups chapters. After creating one, you can add its first chapter right away.' }}
+            {{ editingVolume ? 'Only the title changes. The chapters stay.' : 'A volume groups chapters. After creating one you can add its first chapter right away.' }}
           </p>
         </div>
         <div class="flex items-center justify-end gap-2 border-t border-border px-5 py-4">
@@ -574,7 +574,7 @@ function chaptersOf(volumeId: string): Chapter[] {
   <ConfirmDialog
     :open="deletingVolume !== null"
     title="Delete volume?"
-    :message="deletingVolume ? `“${deletingVolume.title}” will be removed. Its chapters are kept and become unfiled.` : ''"
+    :message="deletingVolume ? `“${deletingVolume.title}” will be deleted. Its chapters stay, without a volume.` : ''"
     confirm-label="Delete volume"
     :busy="busyDelete"
     @confirm="confirmDeleteVolume"
@@ -583,7 +583,7 @@ function chaptersOf(volumeId: string): Chapter[] {
   <ConfirmDialog
     :open="deletingChapter !== null"
     title="Delete chapter?"
-    :message="deletingChapter ? `“${deletingChapter.title}” and its generated audio will be removed. This cannot be undone.` : ''"
+    :message="deletingChapter ? `“${deletingChapter.title}” and its generated audio will be deleted. You cannot undo this.` : ''"
     confirm-label="Delete chapter"
     :busy="busyDelete"
     @confirm="confirmDeleteChapter"

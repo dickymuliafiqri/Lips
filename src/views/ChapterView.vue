@@ -187,9 +187,9 @@ function chooseEffort(effort: SegmentEffort) {
 }
 
 const EFFORTS: { value: SegmentEffort; label: string; hint: string }[] = [
-  { value: 'low', label: 'Low', hint: 'Steadiest, least expressive' },
+  { value: 'low', label: 'Low', hint: 'Most steady, least expressive' },
   { value: 'medium', label: 'Medium', hint: 'Balanced' },
-  { value: 'high', label: 'High', hint: 'Most expressive, least stable' },
+  { value: 'high', label: 'High', hint: 'Most expressive, least steady' },
 ]
 
 const ENGINE_LABELS: Record<string, string> = {
@@ -206,9 +206,9 @@ function engineName(id: string | null | undefined): string {
 }
 
 const STATUS_STYLES: Record<SegmentStatus, { chip: string; label: string }> = {
-  pending: { chip: 'chip-muted', label: 'Waiting' },
+  pending: { chip: 'chip-muted', label: 'Not made yet' },
   queued: { chip: 'chip-muted', label: 'Queued' },
-  generating: { chip: 'chip-accent', label: 'Speaking' },
+  generating: { chip: 'chip-accent', label: 'Making audio' },
   done: { chip: 'chip-success', label: 'Ready' },
   error: { chip: 'chip-danger', label: 'Failed' },
   skipped: { chip: 'chip-muted', label: 'Skipped' },
@@ -927,7 +927,7 @@ watch(
           {{ chapter?.title || 'Chapter' }}
         </h1>
         <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
-          <span class="chip chip-muted">{{ formatCount(segments.length, 'segment') }}</span>
+          <span class="chip chip-muted">{{ formatCount(segments.length, 'paragraph') }}</span>
           <span class="chip chip-success">{{ doneCount }} ready</span>
           <span v-if="errorCount" class="chip chip-danger">{{ errorCount }} failed</span>
           <span v-if="totalDuration" class="chip chip-muted">{{ formatDuration(totalDuration) }} of audio</span>
@@ -938,22 +938,22 @@ watch(
         <button
           v-if="doneCount > 0"
           class="btn-ghost press"
-          :title="savedSpot ? 'Continue this chapter where you left off' : 'Play chapter from the first ready paragraph'"
+          :title="savedSpot ? 'Pick up this chapter where you stopped' : 'Play the chapter from the first paragraph that has audio'"
           @click="onPlayChapterButton"
         >
-          <Play :size="15" /> {{ savedSpot ? 'Resume chapter' : 'Play chapter' }}
+          <Play :size="15" /> {{ savedSpot ? 'Continue chapter' : 'Play chapter' }}
         </button>
         <button
           v-if="savedSpot && doneCount > 0"
           class="press flex items-center gap-1.5 rounded-full bg-danger/10 px-3.5 py-2 text-xs font-semibold text-danger hover:bg-danger/20"
-          title="Start this chapter over from the beginning"
+          title="Start this chapter again from the first paragraph"
           @click="requestRestartChapter"
         >
           <RotateCcw :size="13" /> Restart
         </button>
         <button
           class="btn-ghost press"
-          title="Edit chapter title, volume and text"
+          title="Edit the chapter title, volume and text"
           :disabled="generation.running"
           @click="openEditChapter"
         >
@@ -969,12 +969,12 @@ watch(
             <Play v-else :size="17" />
             {{
               generation.running
-                ? 'Generating…'
+                ? 'Making audio…'
                 : allDone
                   ? 'All done'
                   : doneCount > 0
                     ? `Continue (${pendingCount} left)`
-                    : 'Generate chapter'
+                    : 'Make chapter audio'
             }}
           </button>
           <span
@@ -1032,7 +1032,7 @@ watch(
       <div class="flex items-center gap-1.5">
         <button
           class="press flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold text-text hover:bg-marmalade/15"
-          title="Save this chapter as one audio file"
+          title="Save this chapter as one MP3 file"
           @click="exportChapter('mp3')"
         >
           <FileDown :size="13" /> Export MP3
@@ -1058,19 +1058,19 @@ watch(
         v-if="hasStaleAudio"
         class="press flex items-center gap-1.5 rounded-full bg-danger/10 px-3.5 py-2 text-xs font-semibold text-danger hover:bg-danger/20 disabled:opacity-50"
         :disabled="generation.running || applying"
-        title="Apply this engine and effort to every paragraph and regenerate the chapter"
+        title="Use this engine and effort for every paragraph, then make the audio again"
         @click="applyOptionsToChapter"
       >
         <RefreshCw :size="13" :class="applying ? 'animate-spin' : ''" />
-        Apply to chapter &amp; regenerate
+        Apply to all &amp; remake
       </button>
 
       <!-- Description always sits on its own row below the controls -->
       <p class="w-full border-t border-border pt-2.5 text-[11px] text-text-muted">
-        Reading with <span class="font-medium text-text">{{ currentEngineName }}</span>
+        Engine <span class="font-medium text-text">{{ currentEngineName }}</span>
         · effort <span class="font-medium text-text">{{ selectedEffort }}</span>.
         <template v-if="hasStaleAudio">
-          Some paragraphs were made with other settings.
+          Some paragraphs used different settings.
         </template>
       </p>
     </section>
@@ -1086,7 +1086,7 @@ watch(
     <div class="fixed bottom-36 right-4 z-20 flex flex-col gap-2 md:bottom-24 md:right-6">
       <button
         class="press flex h-11 w-11 items-center justify-center rounded-full border border-border bg-surface text-text-muted shadow-lg hover:text-text"
-        title="Scroll to top"
+        title="Scroll to the top"
         aria-label="Scroll to top"
         @click="scrollToTop"
       >
@@ -1100,7 +1100,7 @@ watch(
             : 'bg-surface text-text-muted border border-border hover:text-text'
         "
         :aria-pressed="followEnabled"
-        title="Scroll the page to follow the paragraph being read"
+        title="Keep the page scrolled to the paragraph being read"
         aria-label="Toggle follow"
         @click="toggleFollow"
       >
@@ -1122,7 +1122,7 @@ watch(
       {{ generation.lastError }}
     </div>
 
-    <div v-if="loading" class="mt-8 text-sm text-text-muted">Splitting paragraphs…</div>
+    <div v-if="loading" class="mt-8 text-sm text-text-muted">Splitting the text into paragraphs…</div>
     <div v-else-if="error" class="mt-6 rounded-2xl border border-danger/40 bg-danger/10 p-4 text-sm text-danger">
       {{ error }}
     </div>
@@ -1158,7 +1158,7 @@ watch(
             <button
               class="block w-full text-left"
               :aria-expanded="isExpanded(segment)"
-              title="Tap to expand or collapse"
+              title="Tap to show more or less"
               @click="toggleExpanded(segment)"
             >
               <div class="text-collapse" :class="isExpanded(segment) ? 'text-collapse-open' : 'text-collapse-closed'">
@@ -1185,7 +1185,7 @@ watch(
                 v-if="!isExpanded(segment) && segment.text.length > 110"
                 class="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-marmalade-700 dark:text-marmalade-300"
               >
-                Read full paragraph <ChevronDown :size="12" />
+                Show full paragraph <ChevronDown :size="12" />
               </span>
             </button>
 
@@ -1232,18 +1232,18 @@ watch(
                 v-if="segment.status === 'done'"
                 class="press ml-auto flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 text-[11px] font-semibold text-text hover:bg-marmalade/15 disabled:opacity-40"
                 :disabled="generation.running"
-                title="Re-render this paragraph with the chapter's engine and effort"
+                title="Make this paragraph's audio again with the chapter's engine and effort"
                 @click="regenerateSegment(segment)"
               >
-                <RefreshCw :size="11" /> Regenerate
+                <RefreshCw :size="11" /> Remake
               </button>
               <button
                 class="press flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 text-[11px] font-semibold text-text hover:bg-marmalade/15 disabled:opacity-40"
                 :disabled="generation.running"
-                title="Edit this paragraph's text (its audio will be discarded)"
+                title="Edit this paragraph's text (its audio will be deleted)"
                 @click="startEditSegment(segment)"
               >
-                <Pencil :size="11" /> Edit text
+                <Pencil :size="11" /> Edit
               </button>
               <button
                 class="press flex items-center gap-1 rounded-full bg-danger/10 px-2.5 py-1 text-[11px] font-semibold text-danger hover:bg-danger/20 disabled:opacity-40"
@@ -1269,7 +1269,7 @@ watch(
                 class="field resize-y text-sm leading-relaxed"
                 aria-label="Paragraph text"
               />
-              <p class="mt-1 text-[11px] text-text-muted">Saving discards this paragraph's current audio; it becomes waiting again.</p>
+              <p class="mt-1 text-[11px] text-text-muted">Saving deletes this paragraph's current audio, so it has to be made again.</p>
               <div class="mt-2 flex items-center justify-end gap-1.5">
                 <button class="btn-ghost press !bg-transparent !py-1.5 !text-xs" :disabled="busySegment" @click="cancelEditSegment">
                   Cancel
@@ -1320,7 +1320,7 @@ watch(
         :disabled="generation.running"
         @click="addOpen = true"
       >
-        <Plus :size="13" /> Add paragraph
+        <Plus :size="13" /> Add a paragraph
       </button>
       <div v-else class="card p-3.5">
         <label class="block text-sm">
@@ -1345,7 +1345,7 @@ watch(
     </div>
 
     <div v-if="segments.length > 0" class="mt-6 flex items-center gap-2 text-xs text-text-muted">
-      <AudioLines :size="14" /> Each paragraph is saved as its own WAV in the app data folder, so you can stop any time and pick up where you left off.
+      <AudioLines :size="14" /> Each paragraph is saved as its own WAV file, so you can stop any time and continue later.
     </div>
   </div>
 
@@ -1357,7 +1357,7 @@ watch(
           <div>
             <h2 class="font-display text-xl font-semibold">Edit chapter</h2>
             <p class="mt-0.5 text-xs text-text-muted">
-              Changing the text re-splits it into new paragraphs and discards the current audio.
+              If you change the text, it is split into new paragraphs and the current audio is deleted.
             </p>
           </div>
           <button class="rounded-full p-2 text-text-muted hover:bg-surface-2" @click="chapterDialogOpen = false">
@@ -1392,8 +1392,8 @@ watch(
 
           <div v-if="chapterTextChanged" class="rounded-2xl border border-border bg-surface-2/60 p-4 text-sm">
             <div class="flex items-center justify-between font-semibold">
-              <span>New split preview</span>
-              <span class="chip chip-accent">{{ formatCount(chapterSplitPreview.length, 'segment') }}</span>
+              <span>Preview of the new split</span>
+              <span class="chip chip-accent">{{ formatCount(chapterSplitPreview.length, 'paragraph') }}</span>
             </div>
             <ol class="mt-2 space-y-1.5 text-text-muted">
               <li v-for="(segmentText, index) in chapterSplitPreview.slice(0, 4)" :key="index" class="flex gap-2">
@@ -1426,7 +1426,7 @@ watch(
   <ConfirmDialog
     :open="deletingSegment !== null"
     title="Delete paragraph?"
-    :message="deletingSegment ? `Paragraph ${deletingSegment.idx + 1} and its audio will be removed. The following paragraphs move up.` : ''"
+    :message="deletingSegment ? `Paragraph ${deletingSegment.idx + 1} and its audio will be deleted. The paragraphs after it move up.` : ''"
     confirm-label="Delete paragraph"
     :busy="busySegment"
     @confirm="confirmDeleteSegment"
@@ -1436,7 +1436,7 @@ watch(
   <RestartConfirmDialog
     :open="pendingRestart !== null"
     title="Start from the beginning?"
-    message="This discards your saved place in this chapter. You will hear it again from the first paragraph instead of continuing where you left off."
+    message="This deletes your saved place in this chapter. Playback starts again at the first paragraph instead of continuing where you stopped."
     @confirm="confirmRestart"
     @cancel="cancelRestart"
   />

@@ -449,7 +449,7 @@ export function chooseChapterStarts(input: {
   return {
     starts: [],
     strategy: 'none',
-    warnings: ['No chapters detected: no outline, styled headings, printed TOC or heading patterns found.'],
+    warnings: ['No chapters found: the PDF has no outline, styled headings, printed table of contents or heading patterns.'],
   }
 }
 
