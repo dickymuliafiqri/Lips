@@ -1,5 +1,6 @@
 import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
 import { call, isTauri } from '@/lib/tauri'
+import { logger } from '@/lib/logger'
 import type { SetupState } from '@/lib/types'
 
 const routes: RouteRecordRaw[] = [
@@ -49,6 +50,12 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/SettingsView.vue'),
     meta: { title: 'Settings', nav: true },
   },
+  {
+    path: '/logs',
+    name: 'logs',
+    component: () => import('@/views/LogsView.vue'),
+    meta: { title: 'Logs', nav: true },
+  },
 ]
 
 const router = createRouter({
@@ -59,6 +66,10 @@ const router = createRouter({
 router.afterEach((to) => {
   const title = (to.meta.title as string | undefined) ?? 'Lips'
   document.title = `${title} · Lips`
+  logger.info('lips::router', `navigated to ${String(to.name ?? to.path)}`, {
+    path: to.path,
+    name: to.name,
+  })
 })
 
 // First-run redirect: no engine installed and setup not finished -> /setup.
@@ -70,8 +81,9 @@ router.beforeEach(async (to) => {
     if (!state.setupDone && !state.hasEngine) {
       return { name: 'setup' }
     }
-  } catch {
+  } catch (e) {
     /* if the backend is not ready yet, let navigation continue */
+    logger.warn('lips::router', 'setup check failed', { route: String(to.name), error: String(e) })
   }
   return true
 })

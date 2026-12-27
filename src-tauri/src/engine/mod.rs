@@ -180,7 +180,18 @@ impl EngineLoader {
             None => true,
         };
         if needs_load {
+            let started = std::time::Instant::now();
             let engine = self.registry.load(manifest, dir)?;
+            crate::logging::with_context(
+                crate::logging::Level::Notice,
+                "lips::engine",
+                "engine loaded",
+                serde_json::json!({
+                    "engineId": manifest.id, "family": manifest.family,
+                    "dir": dir.to_string_lossy(),
+                    "elapsedMs": started.elapsed().as_millis() as u64,
+                }),
+            );
             *guard = Some((manifest.id.clone(), engine));
         }
         Ok(())
@@ -202,11 +213,44 @@ impl EngineLoader {
             None => true,
         };
         if needs_load {
+            let started = std::time::Instant::now();
             let engine = self.registry.load(manifest, dir)?;
+            crate::logging::with_context(
+                crate::logging::Level::Notice,
+                "lips::engine",
+                "engine loaded",
+                serde_json::json!({
+                    "engineId": manifest.id, "family": manifest.family,
+                    "dir": dir.to_string_lossy(),
+                    "elapsedMs": started.elapsed().as_millis() as u64,
+                }),
+            );
             *guard = Some((manifest.id.clone(), engine));
         }
         let engine = &guard.as_ref().expect("engine loaded above").1;
-        f(engine.as_ref())
+        let started = std::time::Instant::now();
+        let result = f(engine.as_ref());
+        match &result {
+            Err(err) => crate::logging::with_context(
+                crate::logging::Level::Error,
+                "lips::engine",
+                "engine call failed",
+                serde_json::json!({
+                    "engineId": manifest.id, "error": err.0,
+                    "elapsedMs": started.elapsed().as_millis() as u64,
+                }),
+            ),
+            Ok(_) => crate::logging::with_context(
+                crate::logging::Level::Debug,
+                "lips::engine",
+                "engine call finished",
+                serde_json::json!({
+                    "engineId": manifest.id,
+                    "elapsedMs": started.elapsed().as_millis() as u64,
+                }),
+            ),
+        }
+        result
     }
 
     /// Runs `f` with the engine already in memory (call `ensure_loaded` first).
@@ -232,7 +276,14 @@ impl EngineLoader {
     /// Drops the loaded engine (used after a model is deleted).
     pub fn unload(&self) {
         if let Ok(mut guard) = self.current.lock() {
-            *guard = None;
+            if let Some((id, _)) = guard.take() {
+                crate::logging::with_context(
+                    crate::logging::Level::Info,
+                    "lips::engine",
+                    "engine unloaded",
+                    serde_json::json!({ "engineId": id }),
+                );
+            }
         }
     }
 }

@@ -12,6 +12,7 @@ import {
   type NativePlayerState,
   type NativeTrack,
 } from '@/lib/nativePlayer'
+import { logger } from '@/lib/logger'
 import type { Segment } from '@/lib/types'
 
 export interface PlayerTrack {
@@ -73,6 +74,11 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function mirrorQueueToNative(autoplay = false) {
+    logger.debug('lips::player', 'queue mirrored to native', {
+      tracks: queue.value.length,
+      index: index.value,
+      autoplay,
+    })
     nativeSetQueue(queue.value.map(toNativeTrack), index.value, autoplay)
   }
 
@@ -152,6 +158,12 @@ export const usePlayerStore = defineStore('player', () => {
     duration.value = 0
     pendingSeek.value = null
     playing.value = true
+    logger.info('lips::player', 'play track', {
+      index: nextIndex,
+      segmentId: queue.value[nextIndex]?.segmentId,
+      chapterId: queue.value[nextIndex]?.chapterId,
+      native: native(),
+    })
     if (native()) nativePlayAt(nextIndex)
   }
 
@@ -199,6 +211,7 @@ export const usePlayerStore = defineStore('player', () => {
   function pause() {
     endedWaitingForNext.value = false
     playing.value = false
+    logger.info('lips::player', 'pause', { index: index.value, native: native() })
     if (native()) nativePause()
   }
 
@@ -226,6 +239,7 @@ export const usePlayerStore = defineStore('player', () => {
   /** Called by <audio> on ended (web backend only; native advances itself). */
   function handleEnded() {
     if (native()) return
+    logger.debug('lips::player', 'track ended', { index: index.value, hasNext: hasNext.value })
     if (hasNext.value) playAt(index.value + 1)
     else {
       playing.value = false
@@ -244,7 +258,6 @@ export const usePlayerStore = defineStore('player', () => {
     speed.value = state.speed || 1
     if (state.isPlaying) endedWaitingForNext.value = false
   }
-
   function setSpeed(value: number) {
     speed.value = Math.min(2.5, Math.max(0.5, value))
     if (native()) nativeSetSpeed(speed.value)

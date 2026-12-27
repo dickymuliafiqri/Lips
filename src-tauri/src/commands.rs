@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use tauri::{Manager, State};
 use uuid::Uuid;
 
+use crate::logging::{self, Level};
+
 /// Full schema. Every statement is guarded so this can run on every startup,
 /// on top of whatever tauri-plugin-sql's migrator already applied.
 pub const SCHEMA: &str = include_str!("../migrations/schema.sql");
@@ -23,9 +25,12 @@ pub const SCHEMA_V5: &str = include_str!("../migrations/v5.sql");
 /// v6 migration: per-chapter playback spots.
 pub const SCHEMA_V6: &str = include_str!("../migrations/v6.sql");
 
+/// v7 migration: application log ring buffer.
+pub const SCHEMA_V7: &str = include_str!("../migrations/v7.sql");
+
 /// One migration entry, shared by the tauri-plugin-sql migrator and the Rust
 /// fallback runner so both paths apply exactly the same SQL exactly once.
-pub const MIGRATION_VERSION: i64 = 6;
+pub const MIGRATION_VERSION: i64 = 7;
 pub const MIGRATION_DESCRIPTION: &str = "initial schema";
 
 pub struct Db(pub std::sync::Arc<std::sync::Mutex<Connection>>);
@@ -208,6 +213,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     if user_version < 6 {
         conn.execute_batch(SCHEMA_V6).map_err(|e| format!("schema v6: {e}"))?;
     }
+    if user_version < 7 {
+        conn.execute_batch(SCHEMA_V7).map_err(|e| format!("schema v7: {e}"))?;
+    }
     conn.execute_batch(&format!("PRAGMA user_version = {MIGRATION_VERSION};"))
         .map_err(|e| format!("user_version set: {e}"))?;
     Ok(())
@@ -383,6 +391,12 @@ pub async fn create_book(
         rusqlite::params![id, title, author, now, now],
     )
     .map_err(|e| e.to_string())?;
+    logging::with_context(
+        Level::Info,
+        "lips::library",
+        "book created",
+        serde_json::json!({ "bookId": id, "title": title }),
+    );
     Ok(Book {
         id,
         title,
@@ -621,6 +635,16 @@ pub async fn create_chapter(
         rusqlite::params![now, book_id],
     )
     .map_err(|e| e.to_string())?;
+
+    logging::with_context(
+        Level::Info,
+        "lips::library",
+        "chapter created",
+        serde_json::json!({
+            "chapterId": id, "bookId": book_id, "title": title,
+            "segments": segment_count, "textChars": raw_text.chars().count(),
+        }),
+    );
 
     Ok(Chapter {
         id,
@@ -918,6 +942,12 @@ pub async fn delete_book(app: tauri::AppHandle, db: State<'_, Db>, id: String) -
     for chapter_id in chapter_ids {
         remove_chapter_audio(&data_dir, &chapter_id);
     }
+    logging::with_context(
+        Level::Info,
+        "lips::library",
+        "book deleted",
+        serde_json::json!({ "bookId": id, "chapters": chapter_ids.len() }),
+    );
     Ok(())
 }
 
@@ -1125,7 +1155,7 @@ mod crud_tests {
     fn test_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        for sql in [SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6] {
+        for sql in [SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7] {
             conn.execute_batch(sql).unwrap();
         }
         conn

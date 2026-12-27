@@ -1,6 +1,7 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { usePlayerStore } from '@/stores/player'
+import { logger } from '@/lib/logger'
 
 /**
  * Drives a single <audio> element from the player store.
@@ -35,8 +36,12 @@ export function useAudioPlayer(ownElement = true) {
     }
     applySpeed()
     if (player.playing) {
-      el.play().catch(() => {
+      el.play().catch((e) => {
         /* autoplay blocked or file missing */
+        logger.warn('lips::audio', 'play() rejected', {
+          segmentId: track.segmentId,
+          error: String(e),
+        })
       })
     }
   }
@@ -51,7 +56,10 @@ export function useAudioPlayer(ownElement = true) {
     (playing) => {
       const el = audio.value
       if (!el) return
-      if (playing) el.play().catch(() => {})
+      if (playing)
+        el.play().catch((e) =>
+          logger.warn('lips::audio', 'resume rejected', { error: String(e) }),
+        )
       else el.pause()
     },
   )

@@ -10,6 +10,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::commands::Db;
+use crate::logging::{self, Level};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -344,7 +345,27 @@ pub async fn export_chapter_audio(
     let export_format = ExportFormat::parse(&format)?;
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     let gap = gap_from_settings(&conn);
-    export_chapter(Path::new(&data_dir), &conn, &chapter_id, export_format, gap)
+    let started = std::time::Instant::now();
+    let result = export_chapter(Path::new(&data_dir), &conn, &chapter_id, export_format, gap);
+    match &result {
+        Ok(export) => logging::with_context(
+            Level::Notice,
+            "lips::export",
+            "chapter exported",
+            serde_json::json!({
+                "chapterId": chapter_id, "format": format, "path": export.path,
+                "bytes": export.bytes, "durationMs": export.duration_ms,
+                "segments": export.segments, "elapsedMs": started.elapsed().as_millis() as u64,
+            }),
+        ),
+        Err(err) => logging::with_context(
+            Level::Error,
+            "lips::export",
+            "chapter export failed",
+            serde_json::json!({ "chapterId": chapter_id, "format": format, "error": err }),
+        ),
+    }
+    result
 }
 
 /// Exports every chapter of a book into its export folder, one file each.
@@ -373,14 +394,37 @@ pub async fn export_book_audio(
             Ok(result) => out.push(result),
             // A chapter with no audio yet is skipped, not fatal.
             Err(err) if err.starts_with("nothing to export") => {
+                logging::with_context(
+                    Level::Debug,
+                    "lips::export",
+                    "chapter skipped: no audio",
+                    serde_json::json!({ "chapterId": id }),
+                );
                 let _ = err;
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                logging::with_context(
+                    Level::Error,
+                    "lips::export",
+                    "book export failed",
+                    serde_json::json!({ "bookId": book_id, "chapterId": id, "error": err }),
+                );
+                return Err(err);
+            }
         }
     }
     if out.is_empty() {
         return Err("nothing to export: no chapter of this book has audio yet".into());
     }
+    logging::with_context(
+        Level::Notice,
+        "lips::export",
+        "book exported",
+        serde_json::json!({
+            "bookId": book_id, "format": format, "chapters": out.len(),
+            "bytes": out.iter().map(|r| r.bytes).sum::<u64>(),
+        }),
+    );
     Ok(out)
 }
 

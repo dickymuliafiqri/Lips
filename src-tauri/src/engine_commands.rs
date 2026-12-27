@@ -20,6 +20,7 @@ use crate::engine::{
     store,
     EngineLoader, Effort, SynthRequest,
 };
+use crate::logging::{self, Level};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -181,6 +182,14 @@ async fn download_file(
         return Err(format!("download {url}: HTTP {}", response.status()));
     }
     let total = response.content_length().unwrap_or(0);
+    logging::with_context(
+        Level::Debug,
+        "lips::download",
+        "file download started",
+        serde_json::json!({
+            "engineId": engine_id, "file": file_label, "url": url, "bytes": total,
+        }),
+    );
 
     let mut file = tokio::fs::File::create(dest)
         .await
@@ -222,8 +231,20 @@ async fn download_engine_inner(
     let data_dir = app_data(app)?;
     let final_dir = store::engine_dir(&data_dir, engine.id);
     if store::is_installed(&data_dir, engine.id) {
+        logging::with_context(
+            Level::Debug,
+            "lips::download",
+            "engine already installed, skipping",
+            serde_json::json!({ "engineId": engine.id }),
+        );
         return Ok(());
     }
+    logging::with_context(
+        Level::Notice,
+        "lips::download",
+        "engine download started",
+        serde_json::json!({ "engineId": engine.id, "approxSize": engine.approx_size }),
+    );
 
     let cancel = std::sync::Arc::new(AtomicBool::new(false));
     {
@@ -265,6 +286,12 @@ async fn download_engine_inner(
 
     if let Err(err) = result {
         let _ = std::fs::remove_dir_all(&temp_dir);
+        logging::with_context(
+            Level::Error,
+            "lips::download",
+            "engine download failed",
+            serde_json::json!({ "engineId": engine.id, "error": err }),
+        );
         let _ = app.emit(
             "engine-download-failed",
             serde_json::json!({ "engineId": engine.id, "error": err }),
@@ -316,6 +343,12 @@ async fn download_engine_inner(
     }
     drop(conn);
 
+    logging::with_context(
+        Level::Notice,
+        "lips::download",
+        "engine installed",
+        serde_json::json!({ "engineId": manifest.id, "dir": final_dir.to_string_lossy() }),
+    );
     let _ = app.emit("engine-installed", &manifest.id);
     Ok(())
 }
@@ -801,6 +834,16 @@ fn synth_one(
                 rusqlite::params![rel_path, duration_ms as i64, engine_id, voice_id, now, segment.id],
             )
             .map_err(|e| e.to_string())?;
+            logging::with_context(
+                Level::Info,
+                "lips::tts",
+                "paragraph synthesized",
+                serde_json::json!({
+                    "segmentId": segment.id, "chapterId": segment.chapter_id,
+                    "idx": segment.idx, "engineId": engine_id, "voiceId": voice_id,
+                    "durationMs": duration_ms, "audioPath": rel_path,
+                }),
+            );
             let audio_file = data_dir.join(&rel_path).to_string_lossy().to_string();
             SegmentDone {
                 segment_id: segment.id.clone(),
@@ -821,6 +864,15 @@ fn synth_one(
                 rusqlite::params![err, now, segment.id],
             )
             .map_err(|e| e.to_string())?;
+            logging::with_context(
+                Level::Error,
+                "lips::tts",
+                "paragraph synthesis failed",
+                serde_json::json!({
+                    "segmentId": segment.id, "chapterId": segment.chapter_id,
+                    "idx": segment.idx, "engineId": engine_id, "error": err,
+                }),
+            );
             SegmentDone {
                 segment_id: segment.id.clone(),
                 chapter_id: segment.chapter_id.clone(),
@@ -872,16 +924,41 @@ pub async fn generate_chapter(
     let loader_arc = loader.inner().clone();
     let gate_arc = gate.0.clone();
     let job_chapter = chapter_id.clone();
+    logging::with_context(
+        Level::Notice,
+        "lips::generation",
+        "chapter generation job started",
+        serde_json::json!({
+            "chapterId": chapter_id, "engineId": engine_id, "effort": effort,
+        }),
+    );
     tokio::spawn(async move {
         let result = run_generate_job(app2.clone(), loader_arc, gate_arc.clone(), job_chapter.clone(), engine_id, effort);
         if let Ok(mut running) = gate_arc.lock() {
             *running = None;
         }
         match &result {
-            Ok(_) => {
+            Ok(results) => {
+                logging::with_context(
+                    Level::Notice,
+                    "lips::generation",
+                    "chapter generation job finished",
+                    serde_json::json!({
+                        "chapterId": job_chapter,
+                        "processed": results.len(),
+                        "done": results.iter().filter(|r| r.status == "done").count(),
+                        "failed": results.iter().filter(|r| r.status == "error").count(),
+                    }),
+                );
                 let _ = app2.emit("chapter-job-done", serde_json::json!({ "chapterId": job_chapter }));
             }
             Err(err) => {
+                logging::with_context(
+                    Level::Error,
+                    "lips::generation",
+                    "chapter generation job failed",
+                    serde_json::json!({ "chapterId": job_chapter, "error": err }),
+                );
                 let _ = app2.emit(
                     "chapter-job-done",
                     serde_json::json!({ "chapterId": job_chapter, "error": err }),
@@ -936,12 +1013,24 @@ fn run_generate_job(
         update_job_progress(&conn, &chapter_id);
         let mut results: Vec<SegmentDone> = Vec::with_capacity(pending.len());
         let mut stopped = false;
+        logging::with_context(
+            Level::Info,
+            "lips::generation",
+            "generation job plan",
+            serde_json::json!({ "chapterId": chapter_id, "pending": pending.len(), "total": total }),
+        );
 
         for (segment_id, idx) in pending {
             // Cooperative stop check.
             let stop = gate.lock().map(|g| g.as_deref() == Some("__stop__")).unwrap_or(false);
             if stop {
                 stopped = true;
+                logging::with_context(
+                    Level::Notice,
+                    "lips::generation",
+                    "generation stopped by user",
+                    serde_json::json!({ "chapterId": chapter_id, "afterIdx": idx }),
+                );
                 break;
             }
 

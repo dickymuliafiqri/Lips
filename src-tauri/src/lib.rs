@@ -2,8 +2,10 @@ pub mod commands;
 pub mod engine;
 pub mod engine_commands;
 pub mod export_commands;
+pub mod log_commands;
+pub mod logging;
 
-use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V6};
+use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V6, SCHEMA_V7};
 use engine::EngineLoader;
 use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
@@ -48,6 +50,12 @@ fn sql_migrations() -> Vec<Migration> {
             sql: SCHEMA_V6,
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 7,
+            description: "application logs",
+            sql: SCHEMA_V7,
+            kind: MigrationKind::Up,
+        },
     ]
 }
 
@@ -73,11 +81,39 @@ pub fn run() {
             app.asset_protocol_scope()
                 .allow_directory(&data_dir, true)
                 .map_err(|e| format!("asset scope: {e}"))?;
+
+            // Logging is configured first so every later startup step is traced.
+            let config_dir = app
+                .path()
+                .app_config_dir()
+                .map_err(|e| format!("app config dir: {e}"))?;
+            logging::logger().configure(&data_dir, &config_dir.join("lips.db"));
+            let log_level: Option<String> = conn
+                .query_row("SELECT value FROM settings WHERE key = 'log_level'", [], |r| r.get(0))
+                .ok();
+            logging::logger().set_min_level(logging::min_level_from_setting(log_level.as_deref()));
+            logging::with_context(
+                logging::Level::Notice,
+                "lips::startup",
+                "application starting",
+                serde_json::json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "dataDir": data_dir.to_string_lossy(),
+                    "configDir": config_dir.to_string_lossy(),
+                    "schemaVersion": commands::MIGRATION_VERSION,
+                }),
+            );
+
             app.manage(Db(std::sync::Arc::new(std::sync::Mutex::new(conn))));
             app.manage(commands::GenerationGate::default());
             app.manage(std::sync::Arc::new(EngineLoader::new(engine::EngineRegistry::builtin())));
             app.manage(std::sync::Arc::new(engine_commands::DownloadState::default()));
             Ok(())
+        })
+        .on_window_event(|_window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                logging::info("lips::lifecycle", "window destroyed");
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_books,
@@ -129,6 +165,13 @@ pub fn run() {
             engine_commands::save_playback_state,
             export_commands::export_chapter_audio,
             export_commands::export_book_audio,
+            log_commands::list_logs,
+            log_commands::get_log_level,
+            log_commands::set_log_level,
+            log_commands::clear_logs,
+            log_commands::export_logs,
+            log_commands::log_frontend,
+            log_commands::log_native,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lips");

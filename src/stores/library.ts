@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { call } from '@/lib/tauri'
+import { logger } from '@/lib/logger'
 import type { Book, Chapter, Segment, Volume } from '@/lib/types'
 
 export const useLibraryStore = defineStore('library', () => {
@@ -23,8 +24,10 @@ export const useLibraryStore = defineStore('library', () => {
     error.value = null
     try {
       books.value = await call<Book[]>('list_books')
+      logger.debug('lips::library', 'books loaded', { count: books.value.length })
     } catch (e) {
       error.value = String(e)
+      logger.error('lips::library', 'failed to load books', { error: String(e) })
     } finally {
       loading.value = false
     }
@@ -62,11 +65,21 @@ export const useLibraryStore = defineStore('library', () => {
     rawText: string,
     volumeId?: string | null,
   ): Promise<Chapter> {
+    logger.info('lips::library', 'creating chapter', {
+      bookId,
+      title,
+      textChars: rawText.length,
+      volumeId: volumeId ?? null,
+    })
     const chapter = await call<Chapter>('create_chapter', {
       bookId,
       title,
       rawText,
       volumeId: volumeId ?? null,
+    })
+    logger.info('lips::library', 'chapter created', {
+      chapterId: chapter.id,
+      segments: chapter.segmentCount,
     })
     const book = books.value.find((b) => b.id === bookId)
     if (book) {

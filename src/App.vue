@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
-import { BookOpen, Disc3, FolderDown, Settings } from 'lucide-vue-next'
+import { BookOpen, Disc3, FolderDown, ScrollText, Settings } from 'lucide-vue-next'
 import MiniPlayer from '@/components/player/MiniPlayer.vue'
 import PlaybackPersistence from '@/components/player/PlaybackPersistence.vue'
 import { usePlayerStore } from '@/stores/player'
 import { isNativePlayerAvailable } from '@/lib/nativePlayer'
 import { loadSpots } from '@/lib/spots'
+import { flush, logger } from '@/lib/logger'
 
 const route = useRoute()
 const router = useRouter()
@@ -20,18 +21,26 @@ onMounted(() => {
   const timer = window.setInterval(() => {
     attempts += 1
     if (isNativePlayerAvailable()) {
+      logger.notice('lips::native', 'native playback bridge available', { attempts })
       player.setNativeMode(true)
       window.clearInterval(timer)
     } else if (attempts >= 60) {
+      logger.info('lips::native', 'no native bridge found, using web audio')
       window.clearInterval(timer)
     }
   }, 200)
+
+  // Coming back from the background: flush what was logged while paused.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void flush()
+  })
 })
 
 const navItems = [
   { name: 'library', label: 'Library', to: '/', icon: BookOpen },
   { name: 'player', label: 'Player', to: '/player', icon: Disc3 },
   { name: 'engines', label: 'Engines', to: '/engines', icon: FolderDown },
+  { name: 'logs', label: 'Logs', to: '/logs', icon: ScrollText },
   { name: 'settings', label: 'Settings', to: '/settings', icon: Settings },
 ]
 

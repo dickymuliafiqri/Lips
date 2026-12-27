@@ -7,6 +7,7 @@ import { usePlayerStore } from '@/stores/player'
 import { useAudioPlayer } from '@/composables/useAudioQueue'
 import { nativeGetState } from '@/lib/nativePlayer'
 import { saveSpot } from '@/lib/spots'
+import { logger } from '@/lib/logger'
 
 const player = usePlayerStore()
 const { bind, onTimeUpdate, onLoadedMetadata, onEnded } = useAudioPlayer()
@@ -21,6 +22,7 @@ function syncNative() {
   if (!player.nativeMode) return
   const state = nativeGetState()
   if (state) player.syncFromNative(state)
+  else logger.warn('lips::player', 'native state unavailable during sync')
   // Persist the spot from the same poll that drives the UI, throttled: the
   // native service also writes spots every few seconds.
   const track = player.current
