@@ -407,7 +407,7 @@ where
 mod tests {
     use super::*;
 
-    const RELEASE: &str = r#"{
+    const RELEASE: &str = r##"{
       "tag_name": "v0.1.3",
       "name": "Lips v0.1.3 (arm64)",
       "body": "# Lips v0.1.3\n\n### Added\n- Auto update",
@@ -419,9 +419,9 @@ mod tests {
         { "name": "SHA256SUMS.txt", "size": 96,
           "browser_download_url": "https://github.com/dickymuliafiqri/Lips/releases/download/v0.1.3/SHA256SUMS.txt" }
       ]
-    }"#;
+    }"##;
 
-    const LEGACY: &str = r#"{
+    const LEGACY: &str = r##"{
       "tag_name": "v0.1.2",
       "name": "Lips v0.1.2",
       "body": "",
@@ -429,7 +429,7 @@ mod tests {
         { "name": "app-arm64-v37-release.apk", "size": 1, "browser_download_url": "https://github.com/x/app-arm64-v37-release.apk" },
         { "name": "app-arm64-v38-release.apk", "size": 2, "browser_download_url": "https://github.com/x/app-arm64-v38-release.apk" }
       ]
-    }"#;
+    }"##;
 
     #[test]
     fn compares_versions_numerically() {
