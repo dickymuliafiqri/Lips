@@ -125,7 +125,8 @@ pub async fn download_cover(
         _ => "jpg",
     };
     let hash = Sha256::digest(parsed.as_str().as_bytes());
-    let name = format!("{:x}.{extension}", &hash[..8]);
+    let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let name = format!("{hex}.{extension}");
     let data_dir = app
         .path()
         .app_data_dir()
