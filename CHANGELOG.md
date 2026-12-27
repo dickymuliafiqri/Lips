@@ -17,6 +17,18 @@ the machine-generated release log.
 
 ## [Unreleased]
 
+
+
+## [v0.1.2] - 2026-12-27
+
+### Fixed
+
+- use the Lips adaptive icon; rename author credit; bump 0.1.2 (`7732758`)
+
+### Documentation
+
+- record the v0.1.2 release section (`02f8927`)
+
 ## [v0.1.2] - 2026-12-27
 
 ### Fixed
