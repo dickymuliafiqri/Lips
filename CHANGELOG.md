@@ -17,6 +17,22 @@ the machine-generated release log.
 
 ## [Unreleased]
 
+
+
+## [v0.1.1] - 2026-12-27
+
+### Added
+
+- Support and About in Settings, plain-language copy, dialog insets (`1b650a9`)
+
+### Fixed
+
+- pick the previous tag by ancestry, not creation date (`edb488a`)
+
+### Documentation
+
+- fill the v0.1.0 release section (`d2eb267`)
+
 ## [v0.1.0] - 2026-12-27
 
 ### Documentation
