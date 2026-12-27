@@ -30,6 +30,8 @@ interface LipsNativeBridge {
   startKeepAlive(text: string): void
   stopKeepAlive(): void
   setGenerationChapter(chapterId: string): void
+  setGenerationSession(chapterId: string, manual: boolean): void
+  getGenerationProgress(): string
   setQueue(json: string, startIndex: number, autoplay: boolean): void
   appendTrack(json: string): void
   playAt(index: number): void
@@ -41,6 +43,14 @@ interface LipsNativeBridge {
   openBatterySettings(): void
   openNotificationSettings(): void
   openAppSettings(): void
+  log(level: string, target: string, message: string, contextJson: string | null): void
+}
+
+export interface NativeGenerationProgress {
+  running: boolean
+  done: number
+  total: number
+  chapterId: string | null
 }
 
 function bridge(): LipsNativeBridge | null {
@@ -69,11 +79,21 @@ export function nativeStopKeepAlive() {
   }
 }
 
-export function nativeSetGenerationChapter(chapterId: string) {
+export function nativeSetGenerationChapter(chapterId: string, manual = false) {
   try {
-    bridge()?.setGenerationChapter(chapterId)
+    bridge()?.setGenerationSession(chapterId, manual)
   } catch {
     /* ignore */
+  }
+}
+
+export function nativeGetGenerationProgress(): NativeGenerationProgress | null {
+  try {
+    const raw = bridge()?.getGenerationProgress()
+    if (!raw) return null
+    return JSON.parse(raw) as NativeGenerationProgress
+  } catch {
+    return null
   }
 }
 
@@ -162,6 +182,24 @@ export function nativeOpenNotificationSettings() {
 export function nativeOpenAppSettings() {
   try {
     bridge()?.openAppSettings()
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Writes a structured entry to the Android side's log (file + shared DB).
+ * No-op off Android. Kept synchronous because it runs on the JS bridge.
+ */
+export function nativeLog(
+  level: string,
+  target: string,
+  message: string,
+  context?: Record<string, unknown>,
+) {
+  try {
+    const json = context ? JSON.stringify(context) : null
+    bridge()?.log(level, target, message, json)
   } catch {
     /* ignore */
   }

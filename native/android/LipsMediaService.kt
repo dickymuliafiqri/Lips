@@ -39,7 +39,11 @@ data class NativeTrack(
 /**
  * Owns the MediaPlayer queue. All mutations are posted to the main handler,
  * so playback keeps advancing in native code even while the WebView is
- * paused in the background. The service keeps the process foreground.
+ * paused in the background.
+ *
+ * Generation is NOT owned here: it lives in [LipsGenerationService], a
+ * separate foreground service with its own notification. This manager only
+ * mirrors the playback queue and the playback spot.
  */
 object NativePlayerManager {
   val handler = Handler(Looper.getMainLooper())
@@ -54,24 +58,23 @@ object NativePlayerManager {
   var endedWaiting: Boolean = false
   @JvmField var speed: Float = 1f
   @JvmField var statusText: String = "Lips"
-  var generationChapterId: String? = null
 
   @Volatile var snapPositionMs: Long = 0
   @Volatile var snapDurationMs: Long = 0
   @Volatile var snapIsPlaying: Boolean = false
 
   var pendingSeekMs: Long? = null
-  var wakeLock: PowerManager.WakeLock? = null
-  var generationWakeHeld: Boolean = false
   var audioFocusRequest: AudioFocusRequest? = null
   var resumeAfterFocusLoss: Boolean = false
+  var shouldAutoplay: Boolean = false
 
   val mediaPlayer: MediaPlayer by lazy { MediaPlayer() }
 
+  /** Playback spot is written by this poll; generation state by its own service. */
   private val pollRunnable = object : Runnable {
     override fun run() {
       try {
-        pollDb()
+        pollSpot()
       } catch (_: Exception) {
       }
       handler.postDelayed(this, 3000)
@@ -81,19 +84,21 @@ object NativePlayerManager {
   fun bind(ctx: Context, svc: LipsMediaService) {
     appContext = ctx.applicationContext
     service = svc
-    if (wakeLock == null) {
-      val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
-      wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Lips::Generation")
-    }
+    LipsLog.log(appContext, "notice", "lips::native", "player manager bound", mapOf("sdk" to Build.VERSION.SDK_INT))
     mediaPlayer.setOnPreparedListener {
       prepared = true
       snapDurationMs = try { it.duration.toLong() } catch (_: Exception) { 0 }
+      LipsLog.log(appContext, "debug", "lips::native", "track prepared", mapOf(
+        "segmentId" to currentTrack()?.id, "durationMs" to snapDurationMs))
       applySpeedLocked()
       pendingSeekMs?.let { pos ->
         try { it.seekTo(pos.toInt()) } catch (_: Exception) {}
         snapPositionMs = pos
         pendingSeekMs = null
       }
+      // Duration is only known now: publish metadata again so the system
+      // media UI (lock screen, status bar, Bluetooth) shows a working slider.
+      publishMetadata()
       if (shouldAutoplay) {
         startPlaybackLocked()
       }
@@ -101,9 +106,13 @@ object NativePlayerManager {
       service?.refreshNotification()
     }
     mediaPlayer.setOnCompletionListener {
+      LipsLog.log(appContext, "info", "lips::native", "track completed", mapOf(
+        "segmentId" to currentTrack()?.id, "index" to index, "queueSize" to queue.size))
       onTrackCompletedLocked()
     }
-    mediaPlayer.setOnErrorListener { _, _, _ ->
+    mediaPlayer.setOnErrorListener { _, what, extra ->
+      LipsLog.log(appContext, "error", "lips::native", "media player error", mapOf(
+        "what" to what, "extra" to extra, "segmentId" to currentTrack()?.id))
       onTrackCompletedLocked()
       true
     }
@@ -113,16 +122,13 @@ object NativePlayerManager {
 
   fun unbind() {
     handler.removeCallbacks(pollRunnable)
-    releaseGenerationWakeLocked()
     try { mediaPlayer.stop() } catch (_: Exception) {}
-    mediaPlayer.reset()
+    try { mediaPlayer.reset() } catch (_: Exception) {}
     prepared = false
     playing = false
     snapIsPlaying = false
     service = null
   }
-
-  var shouldAutoplay: Boolean = false
 
   fun post(block: () -> Unit) {
     handler.post(block)
@@ -137,6 +143,8 @@ object NativePlayerManager {
       index = if (tracks.isEmpty()) -1 else startIndex.coerceIn(0, tracks.lastIndex)
       endedWaiting = false
       shouldAutoplay = autoplay
+      LipsLog.log(appContext, "info", "lips::native", "queue set", mapOf(
+        "tracks" to tracks.size, "startIndex" to index, "autoplay" to autoplay))
       if (tracks.isEmpty()) {
         stopPlaybackLocked()
       } else {
@@ -156,6 +164,8 @@ object NativePlayerManager {
     if (queue.any { it.id == track.id }) return
     val insertAt = queue.indexOfFirst { it.idx > track.idx }.let { if (it < 0) queue.size else it }
     queue.add(insertAt, track)
+    LipsLog.log(appContext, "debug", "lips::native", "track appended", mapOf(
+      "segmentId" to track.id, "idx" to track.idx, "at" to insertAt, "queueSize" to queue.size))
     if (insertAt <= index && index >= 0) index += 1
     if (endedWaiting) {
       val current = queue.getOrNull(index)
@@ -223,6 +233,8 @@ object NativePlayerManager {
     playing = false
     snapIsPlaying = false
     snapPositionMs = currentPositionLocked()
+    LipsLog.log(appContext, "info", "lips::native", "paused", mapOf(
+      "segmentId" to currentTrack()?.id, "positionMs" to snapPositionMs))
     updateMediaState()
     service?.refreshNotification()
   }
@@ -275,16 +287,6 @@ object NativePlayerManager {
     }
   }
 
-  fun setGenerationChapter(id: String?) {
-    post {
-      generationChapterId = id?.takeIf { it.isNotEmpty() }
-      if (generationChapterId != null) {
-        acquireGenerationWakeLocked()
-        service?.ensureForeground()
-      }
-    }
-  }
-
   fun setStatusText(text: String) {
     post {
       statusText = text
@@ -328,22 +330,33 @@ object NativePlayerManager {
       )
       mediaPlayer.setDataSource(track.path)
       mediaPlayer.prepareAsync()
-    } catch (_: Exception) {
+      LipsLog.log(appContext, "info", "lips::native", "loading track", mapOf(
+        "segmentId" to track.id, "idx" to track.idx, "path" to track.path))
+    } catch (e: Exception) {
+      LipsLog.log(appContext, "error", "lips::native", "failed to load track", mapOf(
+        "segmentId" to track.id, "path" to track.path, "error" to (e.message ?: e.toString())))
       onTrackCompletedLocked()
     }
-    try { service?.session } catch (_: Exception) { null }?.let { session ->
-      try {
-        session.setMetadata(
-          MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, track.title)
-            .putString(MediaMetadata.METADATA_KEY_ALBUM, "Lips")
-            .putLong(MediaMetadata.METADATA_KEY_DURATION, snapDurationMs)
-            .build()
-        )
-      } catch (_: Exception) {}
-    }
+    publishMetadata()
     updateMediaState()
     service?.refreshNotification()
+  }
+
+  /** Publishes title + duration to the MediaSession (lock screen / status bar). */
+  fun publishMetadata() {
+    val track = currentTrack() ?: return
+    val session = try { service?.session } catch (_: Exception) { null } ?: return
+    try {
+      session.setMetadata(
+        MediaMetadata.Builder()
+          .putString(MediaMetadata.METADATA_KEY_TITLE, track.title)
+          .putString(MediaMetadata.METADATA_KEY_ALBUM, "Lips")
+          .putString(MediaMetadata.METADATA_KEY_ARTIST, "Lips audiobook")
+          .putLong(MediaMetadata.METADATA_KEY_DURATION, snapDurationMs)
+          .putLong(MediaMetadata.METADATA_KEY_TRACK_NUMBER, track.idx.toLong() + 1)
+          .build()
+      )
+    } catch (_: Exception) {}
   }
 
   fun startPlaybackLocked() {
@@ -353,7 +366,12 @@ object NativePlayerManager {
       mediaPlayer.start()
       playing = true
       snapIsPlaying = true
-    } catch (_: Exception) {}
+      LipsLog.log(appContext, "info", "lips::native", "playback started", mapOf(
+        "segmentId" to currentTrack()?.id, "speed" to speed))
+    } catch (e: Exception) {
+      LipsLog.log(appContext, "error", "lips::native", "playback start failed", mapOf(
+        "error" to (e.message ?: e.toString())))
+    }
     updateMediaState()
     service?.refreshNotification()
   }
@@ -365,6 +383,7 @@ object NativePlayerManager {
     playing = false
     snapIsPlaying = false
     snapPositionMs = 0
+    snapDurationMs = 0
     index = -1
     updateMediaState()
   }
@@ -381,7 +400,7 @@ object NativePlayerManager {
       snapPositionMs = snapDurationMs
       updateMediaState()
       service?.refreshNotification()
-      checkIdleStop()
+      service?.stopIfIdle()
     }
   }
 
@@ -423,6 +442,7 @@ object NativePlayerManager {
           )
           .setOnAudioFocusChangeListener { change ->
             post {
+              LipsLog.log(appContext, "debug", "lips::audio", "audio focus changed", mapOf("change" to change))
               when (change) {
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                   resumeAfterFocusLoss = playing
@@ -453,27 +473,9 @@ object NativePlayerManager {
     }
   }
 
-  fun acquireGenerationWakeLocked() {
-    val wl = wakeLock ?: return
-    try {
-      if (!wl.isHeld || !generationWakeHeld) {
-        wl.acquire(10 * 60 * 1000L)
-        generationWakeHeld = true
-      }
-    } catch (_: Exception) {}
-  }
-
-  fun releaseGenerationWakeLocked() {
-    try {
-      if (wakeLock?.isHeld == true) wakeLock?.release()
-    } catch (_: Exception) {}
-    generationWakeHeld = false
-  }
-
   // ---------- state snapshot for JS ----------
 
   fun getStateJson(): String {
-    // Fast path from snapshots (binder thread safe enough), refreshed by poll.
     val track = currentTrack()
     val obj = JSONObject()
     obj.put("trackId", track?.id ?: JSONObject.NULL)
@@ -508,82 +510,9 @@ object NativePlayerManager {
     return result
   }
 
-  // ---------- DB polling (append generated + spot + idle stop) ----------
+  // ---------- spot persistence (playback only) ----------
 
-  fun candidateDirs(): List<File> {
-    val ctx = appContext ?: service ?: return emptyList()
-    val dirs = mutableListOf<File>()
-    try { dirs.add(ctx.filesDir) } catch (_: Exception) {}
-    try { dirs.add(ctx.cacheDir) } catch (_: Exception) {}
-    try { ctx.getExternalFilesDir(null)?.let { dirs.add(it) } } catch (_: Exception) {}
-    try { dirs.add(File(ctx.getDatabasePath("lips.db").parentFile?.absolutePath ?: "")) } catch (_: Exception) {}
-    return dirs.filter { it.absolutePath.isNotEmpty() }.distinct()
-  }
-
-  fun resolveAudioFile(rel: String): File? {
-    if (rel.startsWith("/")) {
-      val f = File(rel)
-      return if (f.exists()) f else null
-    }
-    for (base in candidateDirs()) {
-      val f = File(base, rel)
-      if (f.exists()) return f
-    }
-    return null
-  }
-
-  @Volatile var cachedDbPath: String? = null
-
-  fun searchDbFile(dir: File, depth: Int): File? {
-    if (depth > 3) return null
-    val children = try { dir.listFiles() } catch (_: Exception) { null } ?: return null
-    for (child in children) {
-      if (child.isFile && child.name == "lips.db") return child
-      if (child.isDirectory && child.name !in setOf("audio", "engines") && depth < 3) {
-        searchDbFile(child, depth + 1)?.let { return it }
-      }
-    }
-    return null
-  }
-
-  fun findDbFile(): File? {
-    cachedDbPath?.let {
-      val f = File(it)
-      if (f.exists()) return f
-    }
-    val candidates = mutableListOf<File>()
-    try { candidates.add(File(appContext?.filesDir ?: File(""), "lips.db")) } catch (_: Exception) {}
-    try { appContext?.getDatabasePath("lips.db")?.let { candidates.add(it) } } catch (_: Exception) {}
-    try { appContext?.getExternalFilesDir(null)?.let { candidates.add(File(it, "lips.db")) } } catch (_: Exception) {}
-    for (file in candidates) {
-      if (file.exists()) {
-        cachedDbPath = file.absolutePath
-        return file
-      }
-    }
-    // Fallback: shallow search under filesDir (Tauri's config dir may nest).
-    try {
-      appContext?.filesDir?.let { root ->
-        searchDbFile(root, 0)?.let {
-          cachedDbPath = it.absolutePath
-          return it
-        }
-      }
-    } catch (_: Exception) {}
-    return null
-  }
-
-  fun openDb(): SQLiteDatabase? {
-    val file = findDbFile() ?: return null
-    return try {
-      SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
-    } catch (_: Exception) {
-      cachedDbPath = null
-      null
-    }
-  }
-
-  fun pollDb() {
+  fun pollSpot() {
     if (prepared) {
       try {
         snapPositionMs = mediaPlayer.currentPosition.toLong()
@@ -591,61 +520,16 @@ object NativePlayerManager {
       } catch (_: Exception) {}
     }
     snapIsPlaying = playing
-
     val db = openDb() ?: return
     try {
-      val genChapter = generationChapterId
-      if (genChapter != null) {
-        appendGeneratedFromDb(db, genChapter)
-        // The frontend clears generationChapterId when the job ends; while it
-        // is set we hold the wake lock (covers single-paragraph synth too,
-        // which has no jobs row).
-        acquireGenerationWakeLocked()
-        if (!isGenerationRunning(db, genChapter) && statusText.startsWith("Generating")) {
-          statusText = "Lips"
-          service?.refreshNotification()
-        }
-      } else {
-        releaseGenerationWakeLocked()
-      }
       writeSpot(db)
-      checkIdleStop(db)
     } catch (_: Exception) {
     } finally {
       try { db.close() } catch (_: Exception) {}
     }
   }
 
-  fun appendGeneratedFromDb(db: SQLiteDatabase, chapterId: String) {
-    val known = queue.map { it.id }.toSet()
-    var maxIdx = queue.filter { it.chapterId == chapterId }.maxOfOrNull { it.idx } ?: -1
-    db.rawQuery(
-      "SELECT id, idx, text, audio_path FROM segments WHERE chapter_id = ? AND status = 'done' AND audio_path IS NOT NULL ORDER BY idx ASC",
-      arrayOf(chapterId)
-    ).use { cursor ->
-      while (cursor.moveToNext()) {
-        val id = cursor.getString(0) ?: continue
-        val idx = cursor.getInt(1)
-        if (id in known || idx <= maxIdx) continue
-        val rel = cursor.getString(3) ?: continue
-        val file = resolveAudioFile(rel) ?: continue
-        val text = cursor.getString(2) ?: ""
-        val track = NativeTrack(id, chapterId, idx, file.absolutePath, text.take(80))
-        appendTrackLocked(track)
-        maxIdx = idx
-      }
-    }
-  }
-
-  fun isGenerationRunning(db: SQLiteDatabase, chapterId: String): Boolean {
-    db.rawQuery(
-      "SELECT status FROM jobs WHERE chapter_id = ? ORDER BY started_at DESC LIMIT 1",
-      arrayOf(chapterId)
-    ).use { cursor ->
-      return if (cursor.moveToFirst()) cursor.getString(0) == "running" else false
-    }
-  }
-
+  fun openDb(): SQLiteDatabase? = LipsDb.open(appContext)
   fun writeSpot(db: SQLiteDatabase) {
     val track = currentTrack() ?: return
     val now = System.currentTimeMillis()
@@ -663,20 +547,8 @@ object NativePlayerManager {
     } catch (_: Exception) {}
   }
 
-  fun checkIdleStop(db: SQLiteDatabase? = null) {
-    if (playing) return
-    // Download/export keep-alive sessions use a non-playback status text;
-    // the frontend stops the service explicitly when they finish. Never
-    // self-stop underneath them just because the playback queue is empty.
-    if (statusText != "Lips") return
-    // Generation in progress (chapter id is cleared by the frontend at the
-    // end of the job): stay foreground no matter what the queue holds.
-    if (generationChapterId != null) return
-    val exhausted = endedWaiting || queue.isEmpty()
-    if (exhausted) {
-      service?.stopSelf()
-    }
-  }
+  /** Resolves `audio/ch/<idx>.wav` style relative paths against the app dirs. */
+  fun resolveTrackPath(rel: String): String? = LipsDb.resolveAudioFile(appContext, rel)?.absolutePath
 
   fun parseTracks(json: String): List<NativeTrack> {
     val out = mutableListOf<NativeTrack>()
@@ -684,8 +556,9 @@ object NativePlayerManager {
       val arr = JSONArray(json)
       for (i in 0 until arr.length()) {
         val o = arr.getJSONObject(i)
-        val path = o.optString("audioFile", o.optString("path", ""))
-        if (path.isEmpty()) continue
+        val rawPath = o.optString("audioFile", o.optString("path", ""))
+        if (rawPath.isEmpty()) continue
+        val path = if (rawPath.startsWith("/")) rawPath else (resolveTrackPath(rawPath) ?: rawPath)
         out.add(
           NativeTrack(
             id = o.optString("segmentId", o.optString("id", "")),
@@ -709,8 +582,9 @@ fun NativeTrack.durationMsFallback(): Long {
 }
 
 /**
- * Foreground service keeping the process alive for generation and playback.
- * Declared in the plugin/app manifest with foregroundServiceType mediaPlayback.
+ * Foreground service for playback only. Declared with
+ * foregroundServiceType="mediaPlayback" so Android keeps the process alive
+ * while audio is playing in the background.
  */
 class LipsMediaService : Service() {
   companion object {
@@ -735,14 +609,24 @@ class LipsMediaService : Service() {
 
   override fun onCreate() {
     super.onCreate()
+    LipsLog.log(this, "notice", "lips::service", "playback service created")
     NativePlayerManager.bind(this, this)
     session = MediaSession(this, "Lips").apply {
       setCallback(object : MediaSession.Callback() {
-        override fun onPlay() { NativePlayerManager.play() }
-        override fun onPause() { NativePlayerManager.pause() }
+        override fun onPlay() {
+          LipsLog.log(this@LipsMediaService, "info", "lips::service", "media session: play")
+          NativePlayerManager.play()
+        }
+        override fun onPause() {
+          LipsLog.log(this@LipsMediaService, "info", "lips::service", "media session: pause")
+          NativePlayerManager.pause()
+        }
         override fun onSkipToNext() { NativePlayerManager.next() }
         override fun onSkipToPrevious() { NativePlayerManager.prev() }
-        override fun onSeekTo(pos: Long) { NativePlayerManager.seekTo(pos) }
+        override fun onSeekTo(pos: Long) {
+          LipsLog.log(this@LipsMediaService, "info", "lips::service", "media session: seek", mapOf("positionMs" to pos))
+          NativePlayerManager.seekTo(pos)
+        }
       }, Handler(Looper.getMainLooper()))
       isActive = true
     }
@@ -755,6 +639,7 @@ class LipsMediaService : Service() {
     intent?.action?.let { action ->
       when (action) {
         ACTION_STOP -> {
+          LipsLog.log(this, "notice", "lips::service", "playback service stop requested")
           stopForegroundCompat()
           stopSelf()
           return START_NOT_STICKY
@@ -772,9 +657,16 @@ class LipsMediaService : Service() {
   }
 
   override fun onDestroy() {
+    LipsLog.log(this, "notice", "lips::service", "playback service destroyed")
     NativePlayerManager.unbind()
     try { session.release() } catch (_: Exception) {}
     super.onDestroy()
+  }
+
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    LipsLog.log(this, "notice", "lips::service", "task removed (app swiped away)", mapOf(
+      "playing" to NativePlayerManager.playing))
+    super.onTaskRemoved(rootIntent)
   }
 
   fun createChannel() {
@@ -793,6 +685,19 @@ class LipsMediaService : Service() {
     }
     startForegroundCompat(buildNotification())
     foregroundStarted = true
+  }
+
+  /**
+   * Stops the service when there is nothing left to do: not playing, no
+   * pending queue, and no generation running in the other service.
+   */
+  fun stopIfIdle() {
+    if (NativePlayerManager.playing) return
+    if (NativePlayerManager.queue.isNotEmpty() && !NativePlayerManager.endedWaiting) return
+    if (LipsGenerationService.isRunning) return
+    LipsLog.log(this, "info", "lips::service", "idle, stopping playback service")
+    stopForegroundCompat()
+    stopSelf()
   }
 
   fun refreshNotification() {
@@ -821,8 +726,12 @@ class LipsMediaService : Service() {
 
   fun buildNotification(): Notification {
     val track = NativePlayerManager.currentTrack()
-    val title = NativePlayerManager.statusText
-    val text = track?.title?.takeIf { it.isNotBlank() } ?: "Lips"
+    val title = track?.title?.takeIf { it.isNotBlank() } ?: NativePlayerManager.statusText
+    val text = if (track != null) {
+      "Paragraph ${track.idx + 1}"
+    } else {
+      NativePlayerManager.statusText
+    }
 
     fun actionIntent(action: String, requestCode: Int): PendingIntent {
       val intent = Intent(this, LipsMediaService::class.java).setAction(action)

@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { call, isTauri } from '@/lib/tauri'
+import { logger } from '@/lib/logger'
 import { nativeStartKeepAlive, nativeStopKeepAlive } from '@/lib/nativePlayer'
 import type {
   CatalogEntry,
@@ -60,6 +61,7 @@ export const useEnginesStore = defineStore('engines', () => {
 
   async function download(engineId: string) {
     if (downloads.value[engineId]) return
+    logger.notice('lips::engines', 'engine download requested', { engineId })
     downloads.value[engineId] = { engineId, file: 'model', downloaded: 0, total: 0 }
     nativeStartKeepAlive('Downloading voice…')
     try {
@@ -67,6 +69,7 @@ export const useEnginesStore = defineStore('engines', () => {
       // Completion arrives via `engine-installed` / `engine-download-failed`.
       await call<string>('download_engine', { engineId })
     } catch (e) {
+      logger.error('lips::engines', 'engine download failed to start', { engineId, error: String(e) })
       delete downloads.value[engineId]
       nativeStopKeepAlive()
       throw e
@@ -74,15 +77,18 @@ export const useEnginesStore = defineStore('engines', () => {
   }
 
   async function cancel(engineId: string) {
+    logger.info('lips::engines', 'engine download cancelled', { engineId })
     await call<void>('cancel_download', { engineId })
   }
 
   async function remove(engineId: string) {
+    logger.notice('lips::engines', 'engine removed', { engineId })
     await call<void>('delete_engine', { engineId })
     await Promise.all([loadCatalog(), loadInstalled()])
   }
 
   async function setDefault(engineId: string) {
+    logger.info('lips::engines', 'default engine changed', { engineId })
     await call<void>('set_default_engine', { engineId })
     await loadInstalled()
   }
@@ -99,12 +105,17 @@ export const useEnginesStore = defineStore('engines', () => {
         downloads.value[event.payload.engineId] = event.payload
       }),
       listen<unknown>('engine-download-failed', (event) => {
-        const payload = event.payload as { engineId?: string } | null
+        const payload = event.payload as { engineId?: string; error?: string } | null
+        logger.error('lips::engines', 'engine download failed', {
+          engineId: payload?.engineId ?? null,
+          error: payload?.error ?? 'unknown',
+        })
         if (payload?.engineId) delete downloads.value[payload.engineId]
         else downloads.value = {}
         nativeStopKeepAlive()
       }),
       listen<string>('engine-installed', (event) => {
+        logger.notice('lips::engines', 'engine installed', { engineId: event.payload })
         delete downloads.value[event.payload]
         nativeStopKeepAlive()
         void Promise.all([loadCatalog(), loadInstalled()])

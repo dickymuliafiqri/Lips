@@ -20,6 +20,12 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    LipsLog.log(this, "notice", "lips::activity", "MainActivity created", mapOf(
+      "sdk" to Build.VERSION.SDK_INT,
+      "model" to Build.MODEL,
+      "manufacturer" to Build.MANUFACTURER,
+      "appVersion" to (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "?" }),
+    ))
     // The Tauri WebView is created by Rust shortly after onCreate; retry
     // installing the JS bridge until it appears in the view hierarchy.
     tryInstallBridge(0)
@@ -31,10 +37,13 @@ class MainActivity : TauriActivity() {
     if (webView != null) {
       webView.addJavascriptInterface(NativeBridge(this), "LipsNative")
       bridgeInstalled = true
+      LipsLog.log(this, "notice", "lips::activity", "JS bridge installed", mapOf("attempt" to attempt))
       return
     }
     if (attempt < 33) {
       mainHandler.postDelayed({ tryInstallBridge(attempt + 1) }, 300)
+    } else {
+      LipsLog.log(this, "error", "lips::activity", "JS bridge could not be installed: WebView not found")
     }
   }
 
@@ -48,7 +57,10 @@ class MainActivity : TauriActivity() {
     return null
   }
 
+  // ---------- playback keep-alive ----------
+
   fun startKeepAlive(text: String) {
+    LipsLog.log(this, "info", "lips::activity", "starting playback service", mapOf("text" to text))
     val intent = LipsMediaService.startIntent(this, text)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       startForegroundService(intent)
@@ -59,10 +71,48 @@ class MainActivity : TauriActivity() {
   }
 
   fun stopKeepAlive() {
+    LipsLog.log(this, "info", "lips::activity", "stopping playback service")
     stopService(Intent(this, LipsMediaService::class.java))
   }
 
+  // ---------- generation keep-alive (independent service) ----------
+
+  fun startGenerationService(chapterId: String, manual: Boolean = false) {
+    LipsLog.log(this, "notice", "lips::activity", "starting generation service", mapOf(
+      "chapterId" to chapterId, "manual" to manual))
+    val intent = LipsGenerationService.startIntent(this, chapterId, manual)
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        startForegroundService(intent)
+      } else {
+        startService(intent)
+      }
+    } catch (e: Exception) {
+      LipsLog.log(this, "error", "lips::activity", "failed to start generation service", mapOf(
+        "error" to (e.message ?: e.toString())))
+    }
+  }
+
+  fun stopGenerationService() {
+    LipsLog.log(this, "info", "lips::activity", "stopping generation service")
+    try {
+      stopService(Intent(this, LipsGenerationService::class.java))
+    } catch (_: Exception) {}
+  }
+
+  fun getGenerationProgress(): String {
+    val progress = LipsGenerationService.lastProgress
+    return if (!LipsGenerationService.isRunning || progress == null) {
+      """{"running":false,"done":0,"total":0,"chapterId":null}"""
+    } else {
+      """{"running":true,"done":${progress.done},"total":${progress.total},"chapterId":${progress.chapterId.jsonOrNull()}}"""
+    }
+  }
+
+  // ---------- system settings ----------
+
   fun openBatterySettings() {
+    LipsLog.log(this, "info", "lips::activity", "opening battery settings")
     try {
       val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
         .setData(Uri.parse("package:$packageName"))
@@ -96,6 +146,9 @@ class MainActivity : TauriActivity() {
   }
 }
 
+private fun String.jsonOrNull(): String =
+  "\"" + replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 class NativeBridge(private val activity: MainActivity) {
 
   @JavascriptInterface
@@ -110,11 +163,24 @@ class NativeBridge(private val activity: MainActivity) {
 
   @JavascriptInterface
   fun setGenerationChapter(chapterId: String) {
-    NativePlayerManager.setGenerationChapter(chapterId)
     if (chapterId.isNotEmpty()) {
-      activity.startKeepAlive("Generating audiobook…")
+      activity.startGenerationService(chapterId)
+    } else {
+      activity.stopGenerationService()
     }
   }
+
+  @JavascriptInterface
+  fun setGenerationSession(chapterId: String, manual: Boolean) {
+    if (chapterId.isNotEmpty()) {
+      activity.startGenerationService(chapterId, manual)
+    } else {
+      activity.stopGenerationService()
+    }
+  }
+
+  @JavascriptInterface
+  fun getGenerationProgress(): String = activity.getGenerationProgress()
 
   @JavascriptInterface
   fun setQueue(json: String, startIndex: Int, autoplay: Boolean) {
@@ -173,5 +239,27 @@ class NativeBridge(private val activity: MainActivity) {
   @JavascriptInterface
   fun openAppSettings() {
     activity.openAppSettings()
+  }
+
+  @JavascriptInterface
+  fun log(level: String, target: String, message: String, contextJson: String?) {
+    val details = if (contextJson.isNullOrEmpty()) null else try {
+      val obj = org.json.JSONObject(contextJson)
+      val map = mutableMapOf<String, Any?>()
+      val keys = obj.keys()
+      while (keys.hasNext()) {
+        val k = keys.next()
+        map[k] = if (obj.isNull(k)) null else obj.get(k)
+      }
+      map
+    } catch (_: Exception) {
+      mapOf("raw" to contextJson)
+    }
+    try {
+      // The Rust logger already stores these in the shared DB; only the DB
+      // row is written here to keep one line per event.
+      LipsLog.logToDbOnly(activity, level, target, message, details)
+    } catch (_: Exception) {
+    }
   }
 }

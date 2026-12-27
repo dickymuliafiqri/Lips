@@ -2,12 +2,9 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { call, isTauri } from '@/lib/tauri'
+import { logger } from '@/lib/logger'
 import { usePlayerStore } from '@/stores/player'
-import {
-  nativeSetGenerationChapter,
-  nativeStartKeepAlive,
-  nativeStopKeepAlive,
-} from '@/lib/nativePlayer'
+import { nativeSetGenerationChapter } from '@/lib/nativePlayer'
 import type { Segment, SegmentDone, SegmentEffort } from '@/lib/types'
 
 interface JobProgress {
@@ -102,7 +99,6 @@ export const useGenerationStore = defineStore('generation', () => {
             running.value = false
             currentSegmentId.value = null
             nativeSetGenerationChapter('')
-            if (!player.playing) nativeStopKeepAlive()
             await reloadSegments()
           }
         } catch {
@@ -117,6 +113,20 @@ export const useGenerationStore = defineStore('generation', () => {
   function applyDone(doneEvent: SegmentDone) {
     const seg = segments.value.find((s) => s.id === doneEvent.segmentId)
     if (!seg) return
+    if (doneEvent.status === 'error') {
+      logger.error('lips::generation', 'paragraph failed', {
+        segmentId: doneEvent.segmentId,
+        chapterId: doneEvent.chapterId,
+        idx: doneEvent.idx,
+        error: doneEvent.errorMsg,
+      })
+    } else {
+      logger.debug('lips::generation', 'paragraph ready', {
+        segmentId: doneEvent.segmentId,
+        idx: doneEvent.idx,
+        durationMs: doneEvent.durationMs,
+      })
+    }
     seg.status = doneEvent.status
     seg.audioPath = doneEvent.audioPath
     seg.durationMs = doneEvent.durationMs
@@ -158,7 +168,6 @@ export const useGenerationStore = defineStore('generation', () => {
       currentSegmentId.value = null
       stopPoll()
       nativeSetGenerationChapter('')
-      if (!player.playing) nativeStopKeepAlive()
       if (event.payload.error) lastError.value = event.payload.error
       void reloadSegments()
     })
@@ -194,8 +203,14 @@ export const useGenerationStore = defineStore('generation', () => {
     done.value = list.filter((s) => s.status === 'done').length
     total.value = list.length
 
-    nativeStartKeepAlive('Generating audiobook…')
     nativeSetGenerationChapter(chapter)
+    logger.notice('lips::generation', 'chapter generation requested', {
+      chapterId: chapter,
+      segments: list.length,
+      alreadyDone: done.value,
+      engineId: generationEngineId.value || null,
+      effort: generationEffort.value || null,
+    })
     try {
       await call<string>('generate_chapter', {
         chapterId: chapter,
@@ -206,13 +221,17 @@ export const useGenerationStore = defineStore('generation', () => {
     } catch (e) {
       running.value = false
       lastError.value = String(e)
+      logger.error('lips::generation', 'chapter generation failed to start', {
+        chapterId: chapter,
+        error: String(e),
+      })
       nativeSetGenerationChapter('')
-      if (!player.playing) nativeStopKeepAlive()
     }
   }
 
   /** Asks the backend job to stop after the current segment. */
   async function stop() {
+    logger.notice('lips::generation', 'stop requested', { chapterId: chapterId.value })
     await call<void>('stop_generation')
   }
 
@@ -234,8 +253,7 @@ export const useGenerationStore = defineStore('generation', () => {
     }
     running.value = true
     currentSegmentId.value = segmentId
-    nativeStartKeepAlive('Generating paragraph…')
-    if (seg) nativeSetGenerationChapter(seg.chapterId)
+    nativeSetGenerationChapter(seg?.chapterId ?? '', true)
     try {
       const result = await call<SegmentDone>('synth_segment', { segmentId })
       applyDone(result)
@@ -252,7 +270,6 @@ export const useGenerationStore = defineStore('generation', () => {
       running.value = false
       currentSegmentId.value = null
       nativeSetGenerationChapter('')
-      if (!player.playing) nativeStopKeepAlive()
     }
   }
 
