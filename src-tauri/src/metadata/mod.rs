@@ -343,9 +343,8 @@ pub fn rank(query: &str, items: Vec<MetadataSuggestion>, limit: usize) -> Vec<Me
 
     let mut out: Vec<MetadataSuggestion> = Vec::with_capacity(scored.len().min(limit));
     for item in scored {
-        let key = dedupe_key(&item);
-        match out.iter_mut().find(|existing| dedupe_key(existing) == key) {
-            Some(existing) => merge_missing(existing, item),
+        match out.iter_mut().position(|existing| same_entry(existing, &item)) {
+            Some(at) => merge_missing(&mut out[at], item),
             None => out.push(item),
         }
         if out.len() >= limit {
@@ -369,15 +368,21 @@ fn query_year(query: &str) -> Option<i64> {
         .find(|year| (1900..=2100).contains(year))
 }
 
-fn dedupe_key(item: &MetadataSuggestion) -> String {
-    let title = normalize::base_title(&item.title);
-    let author = item
-        .author
-        .as_deref()
-        .map(|a| normalize::normalize_title(a))
-        .and_then(|a| a.split_whitespace().last().map(|s| s.to_string()))
-        .unwrap_or_default();
-    format!("{title}|{author}")
+fn author_key(author: Option<&str>) -> String {
+    author
+        .map(normalize::normalize_title)
+        .unwrap_or_default()
+}
+
+/// Two suggestions describe the same book when their main titles match and
+/// their authors are compatible: equal, or at least one side unknown (a
+/// source without an author must still merge into one that has it).
+fn same_entry(a: &MetadataSuggestion, b: &MetadataSuggestion) -> bool {
+    if normalize::base_title(&a.title) != normalize::base_title(&b.title) {
+        return false;
+    }
+    let (ka, kb) = (author_key(a.author.as_deref()), author_key(b.author.as_deref()));
+    ka.is_empty() || kb.is_empty() || ka == kb
 }
 
 /// Fills empty fields of `target` from `other` (never overwrites).
@@ -453,6 +458,16 @@ mod tests {
         assert_eq!(ranked.len(), 1, "same base title + no author must merge");
         assert!(ranked[0].cover_url.is_some(), "cover merged from the first");
         assert!(ranked[0].author.is_some(), "author merged from the second");
+    }
+
+    #[test]
+    fn does_not_merge_different_authors() {
+        let items = vec![
+            suggestion("openlibrary", "Gacha Gacha", Some("Alpha One"), None),
+            suggestion("openlibrary", "Gacha Gacha", Some("Beta Two"), None),
+        ];
+        let ranked = rank("gacha gacha", items, 10);
+        assert_eq!(ranked.len(), 2, "different authors are different books");
     }
 
     #[test]
