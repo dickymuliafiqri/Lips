@@ -19,6 +19,12 @@ the machine-generated release log.
 
 
 
+
+
+## [v0.1.0] - 2026-12-27
+
+- No notable changes.
+
 ## [apk-62f968d] - 2026-12-27
 
 ### Added
