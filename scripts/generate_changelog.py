@@ -133,11 +133,14 @@ def main() -> int:
 
     prev_tag = os.environ.get("PREV_TAG") or None
     if not prev_tag:
-        tags = [
-            t
-            for t in git("tag", "--list", "apk-*", "v*", "--sort=-creatordate").splitlines()
-            if t and t != tag
-        ]
+        # Most recent tag reachable from the parent of the released commit.
+        # Date-based sorting breaks when an old release tag was created on a
+        # later commit (gh release create points at the branch HEAD when the
+        # tag does not exist yet), so ancestry is the source of truth.
+        prev_tag = git("describe", "--tags", "--abbrev=0", "--exclude", tag, f"{sha}^") or None
+    if not prev_tag:
+        # No reachable tag: fall back to the newest tag that is not this one.
+        tags = [t for t in git("tag", "--sort=-creatordate").splitlines() if t and t != tag]
         prev_tag = tags[0] if tags else None
 
     commits = collect_commits(prev_tag, sha)
