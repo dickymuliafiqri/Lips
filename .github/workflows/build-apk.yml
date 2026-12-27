@@ -21,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -194,6 +196,34 @@ jobs:
           path: artifacts/*.apk
           if-no-files-found: error
 
+      - name: Generate release notes and update CHANGELOG
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+        continue-on-error: true
+        shell: bash
+        run: |
+          git fetch --tags origin
+          export RELEASE_TAG="apk-${GITHUB_SHA::7}"
+          export RELEASE_SHA="$GITHUB_SHA"
+          python3 scripts/generate_changelog.py
+          echo "--- release notes ---"
+          head -n 40 release-notes.md
+
+      - name: Commit CHANGELOG update
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+        continue-on-error: true
+        shell: bash
+        run: |
+          TAG="apk-${GITHUB_SHA::7}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          if git diff --cached --quiet; then
+            echo "CHANGELOG unchanged, nothing to commit"
+            exit 0
+          fi
+          git commit -m "chore(changelog): update for $TAG [skip ci]"
+          git push origin HEAD:${GITHUB_REF_NAME}
+
       - name: Attach APKs to a release
         if: github.event_name == 'push' && github.ref == 'refs/heads/master' || github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
@@ -201,7 +231,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="apk-${GITHUB_SHA::7}"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Lips APK ${GITHUB_SHA::7}" --notes "Automatic APK build from ${GITHUB_SHA}
+          if [ -s release-notes.md ]; then
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Lips APK ${GITHUB_SHA::7}" --notes-file release-notes.md
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Lips APK ${GITHUB_SHA::7}" --notes "Automatic APK build from ${GITHUB_SHA}
 
-          Split per ABI build (arm64-v8a only for now). Install the APK matching your device."
+            Split per ABI build (arm64-v8a only for now). Install the APK matching your device."
+          fi
           gh release upload "$TAG" artifacts/*.apk --clobber
