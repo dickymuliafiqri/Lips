@@ -50,6 +50,9 @@ export interface NativeGenerationProgress {
   running: boolean
   done: number
   total: number
+  failed: number
+  elapsedMs: number
+  etaMs: number
   chapterId: string | null
 }
 

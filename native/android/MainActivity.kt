@@ -103,9 +103,9 @@ class MainActivity : TauriActivity() {
   fun getGenerationProgress(): String {
     val progress = LipsGenerationService.lastProgress
     return if (!LipsGenerationService.isRunning || progress == null) {
-      """{"running":false,"done":0,"total":0,"chapterId":null}"""
+      """{"running":false,"done":0,"total":0,"failed":0,"elapsedMs":0,"etaMs":0,"chapterId":null}"""
     } else {
-      """{"running":true,"done":${progress.done},"total":${progress.total},"chapterId":${progress.chapterId.jsonOrNull()}}"""
+      """{"running":true,"done":${progress.done},"total":${progress.total},"failed":${progress.failed},"elapsedMs":${progress.elapsedMs},"etaMs":${progress.etaMs},"chapterId":${progress.chapterId.jsonOrNull()}}"""
     }
   }
 
