@@ -2,8 +2,11 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { ArrowLeft, BookText, FolderPlus, Pencil, Plus, Trash2, Upload, X } from 'lucide-vue-next'
+import { ArrowLeft, BookText, FileUp, FolderPlus, Pencil, Plus, Trash2, Upload, X } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
+import { parsePdfFile, type PdfImportPreview } from '@/lib/pdfImport'
+import { logger } from '@/lib/logger'
+import PdfImportDialog from '@/components/library/PdfImportDialog.vue'
 import { formatCount, formatDate } from '@/lib/format'
 import { splitParagraphs, truncate } from '@/lib/text'
 import { isTauri } from '@/lib/tauri'
@@ -29,6 +32,10 @@ const form = ref({ title: 'Chapter 1', text: '', volumeId: '' as string | null }
 
 const volumeDialogOpen = ref(false)
 const volumeTitle = ref('')
+const pdfInput = ref<HTMLInputElement | null>(null)
+const pdfParsing = ref(false)
+const pdfParseProgress = ref('')
+const pdfPreview = ref<PdfImportPreview | null>(null)
 const editingVolume = ref<Volume | null>(null)
 const deletingVolume = ref<Volume | null>(null)
 const editingChapter = ref<Chapter | null>(null)
@@ -171,6 +178,37 @@ async function onFilePicked(event: Event) {
   input.value = ''
 }
 
+async function onPdfPicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || pdfParsing.value) return
+  pdfParsing.value = true
+  error.value = null
+  pdfParseProgress.value = 'Opening PDF…'
+  try {
+    pdfPreview.value = await parsePdfFile(file, (done, total) => {
+      pdfParseProgress.value = `Reading pages… ${done}/${total}`
+    })
+    logger.notice('lips::pdf', 'PDF preview ready', {
+      file: file.name,
+      chapters: pdfPreview.value.chapters.length,
+      strategy: pdfPreview.value.strategy,
+    })
+  } catch (e) {
+    error.value = `Could not read this PDF: ${String(e)}`
+    logger.error('lips::pdf', 'PDF parse failed', { file: file.name, error: String(e) })
+  } finally {
+    pdfParsing.value = false
+    pdfParseProgress.value = ''
+  }
+}
+
+function onPdfImported() {
+  pdfPreview.value = null
+  void load()
+}
+
 async function submitChapter() {
   if (!canSave.value || saving.value) return
   saving.value = true
@@ -242,10 +280,34 @@ function chaptersOf(volumeId: string): Chapter[] {
         </p>
         </div>
       </div>
-      <button class="btn-primary press shrink-0" @click="openNewVolume">
-        <FolderPlus :size="17" :stroke-width="2.4" /> New volume
-      </button>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          class="btn-ghost press shrink-0 !py-2 !text-xs"
+          :disabled="pdfParsing"
+          @click="pdfInput?.click()"
+        >
+          <FileUp :size="15" /> {{ pdfParsing ? pdfParseProgress || 'Reading…' : 'Import PDF' }}
+        </button>
+        <input
+          ref="pdfInput"
+          type="file"
+          accept=".pdf,application/pdf"
+          class="hidden"
+          @change="onPdfPicked"
+        />
+        <button class="btn-primary press shrink-0" @click="openNewVolume">
+          <FolderPlus :size="17" :stroke-width="2.4" /> New volume
+        </button>
+      </div>
     </header>
+    <PdfImportDialog
+      v-if="pdfPreview"
+      :book-id="bookId"
+      :preview="pdfPreview"
+      :existing-volume-labels="volumes.map((v) => v.title)"
+      @close="pdfPreview = null"
+      @done="onPdfImported"
+    />
     <div v-if="book?.genres?.length" class="mt-3 flex flex-wrap gap-1.5">
       <span v-for="genre in book.genres" :key="genre" class="chip chip-muted">{{ genre }}</span>
     </div>
