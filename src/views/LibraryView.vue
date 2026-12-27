@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { convertFileSrc } from '@tauri-apps/api/core'
 import { BookAudio, ChevronRight, Pencil, Plus, Search, Trash2, X } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
+import { useMetadataStore } from '@/stores/metadata'
+import { call, isTauri } from '@/lib/tauri'
+import { logger } from '@/lib/logger'
 import { formatCount, formatDate } from '@/lib/format'
-import { isTauri } from '@/lib/tauri'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import type { Book } from '@/lib/types'
+import MetadataSearch from '@/components/library/MetadataSearch.vue'
+import type { Book, CoverResult, MetadataSuggestion } from '@/lib/types'
 
 const store = useLibraryStore()
+const metadata = useMetadataStore()
 const router = useRouter()
 
 const dialogOpen = ref(false)
@@ -18,6 +23,12 @@ const saveError = ref<string | null>(null)
 const form = ref({
   title: '',
   author: '',
+  coverUrl: '',
+  coverPath: null as string | null,
+  description: null as string | null,
+  genres: [] as string[],
+  metadataSource: null as string | null,
+  metadataId: null as string | null,
 })
 const editingBook = ref<Book | null>(null)
 const deletingBook = ref<Book | null>(null)
@@ -28,19 +39,86 @@ onMounted(() => {
 })
 
 const canSave = computed(() => form.value.title.trim().length > 0)
+const hasMetadata = computed(
+  () => Boolean(form.value.coverUrl || form.value.coverPath || form.value.metadataId),
+)
+
+function coverSrc(path: string): string {
+  return convertFileSrc(path)
+}
 
 function openImport() {
   saveError.value = null
   editingBook.value = null
-  form.value = { title: '', author: '' }
+  form.value = {
+    title: '',
+    author: '',
+    coverUrl: '',
+    coverPath: null,
+    description: null,
+    genres: [],
+    metadataSource: null,
+    metadataId: null,
+  }
+  metadata.reset()
   dialogOpen.value = true
 }
 
 function openEdit(book: Book) {
   saveError.value = null
   editingBook.value = book
-  form.value = { title: book.title, author: book.author ?? '' }
+  form.value = {
+    title: book.title,
+    author: book.author ?? '',
+    coverUrl: '',
+    coverPath: book.coverPath,
+    description: book.description ?? null,
+    genres: book.genres ?? [],
+    metadataSource: book.metadataSource ?? null,
+    metadataId: book.metadataId ?? null,
+  }
+  metadata.reset()
   dialogOpen.value = true
+}
+
+/** Fills the form from a picked suggestion. */
+function applySuggestion(suggestion: MetadataSuggestion) {
+  form.value.title = suggestion.title
+  form.value.author = suggestion.author ?? ''
+  form.value.coverUrl = suggestion.coverUrl ?? ''
+  form.value.description = suggestion.description
+  form.value.genres = suggestion.genres
+  form.value.metadataSource = suggestion.source
+  form.value.metadataId = suggestion.id
+}
+
+/** Drops the picked suggestion, keeping what the user typed. */
+function clearSuggestion() {
+  form.value.coverUrl = ''
+  form.value.coverPath = null
+  form.value.description = null
+  form.value.genres = []
+  form.value.metadataSource = null
+  form.value.metadataId = null
+}
+
+/**
+ * Saves the picked cover next to the other app data and returns its path.
+ * A failed download is not fatal: the book is saved without a cover.
+ */
+async function persistCover(): Promise<string | null> {
+  if (form.value.coverPath) return form.value.coverPath
+  if (!form.value.coverUrl) return null
+  try {
+    const result = await call<CoverResult>('download_cover', { url: form.value.coverUrl })
+    return result.path
+  } catch (e) {
+    logger.warn('lips::metadata', 'cover download failed', {
+      url: form.value.coverUrl,
+      error: String(e),
+    })
+    return null
+  }
 }
 
 function openDelete(book: Book) {
@@ -64,6 +142,7 @@ async function confirmDeleteBook() {
 function closeImport() {
   if (saving.value) return
   dialogOpen.value = false
+  metadata.reset()
 }
 
 async function submitImport() {
@@ -71,20 +150,32 @@ async function submitImport() {
   saving.value = true
   saveError.value = null
   try {
+    const coverPath = await persistCover()
+    const extra = {
+      coverPath,
+      description: form.value.description,
+      genres: form.value.genres,
+      metadataSource: form.value.metadataSource,
+      metadataId: form.value.metadataId,
+    }
     if (editingBook.value) {
       await store.updateBook(
         editingBook.value.id,
         form.value.title.trim(),
         form.value.author.trim() || undefined,
+        extra,
       )
       dialogOpen.value = false
+      metadata.reset()
       return
     }
     const book = await store.createBook(
       form.value.title.trim(),
       form.value.author.trim() || undefined,
+      extra,
     )
     dialogOpen.value = false
+    metadata.reset()
     await router.push(`/book/${book.id}`)
   } catch (e) {
     saveError.value = String(e)
@@ -159,6 +250,13 @@ async function submitImport() {
             @click="router.push(`/book/${book.id}`)"
           >
             <div
+              v-if="book.coverPath"
+              class="h-16 w-12 shrink-0 overflow-hidden rounded-lg bg-surface-2 shadow-inner"
+            >
+              <img :src="coverSrc(book.coverPath)" alt="" class="h-full w-full object-cover" />
+            </div>
+            <div
+              v-else
               class="flex h-16 w-12 shrink-0 items-center justify-center rounded-lg bg-marmalade text-accent-contrast shadow-inner"
             >
               <BookAudio :size="22" :stroke-width="2" />
@@ -204,7 +302,7 @@ async function submitImport() {
           <div>
             <h2 class="font-display text-xl font-semibold">{{ editingBook ? 'Edit novel' : 'Add novel' }}</h2>
             <p class="mt-0.5 text-xs text-text-muted">
-              {{ editingBook ? 'Title and author only; volumes and chapters stay untouched.' : 'Just the title and author. Volumes and chapters come next.' }}
+              {{ editingBook ? 'Volumes and chapters stay untouched.' : 'Search a title to fill the metadata automatically, or type it yourself.' }}
             </p>
           </div>
           <button class="rounded-full p-2 text-text-muted hover:bg-surface-2" @click="closeImport">
@@ -213,19 +311,58 @@ async function submitImport() {
         </div>
 
         <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          <label class="block text-sm">
-            <span class="mb-1 block font-medium">Novel title</span>
-            <input
-              v-model="form.title"
-              class="field"
-              placeholder="The Name of the Wind"
-              autofocus
-              @keyup.enter="submitImport"
-            />
-          </label>
+          <div class="flex gap-3">
+            <div
+              class="h-24 w-16 shrink-0 overflow-hidden rounded-lg border border-border bg-surface-2"
+            >
+              <img
+                v-if="form.coverUrl"
+                :src="form.coverUrl"
+                alt=""
+                class="h-full w-full object-cover"
+                referrerpolicy="no-referrer"
+              />
+              <img
+                v-else-if="form.coverPath"
+                :src="coverSrc(form.coverPath)"
+                alt=""
+                class="h-full w-full object-cover"
+              />
+              <div v-else class="flex h-full w-full items-center justify-center text-text-muted">
+                <BookAudio :size="20" />
+              </div>
+            </div>
+            <div class="min-w-0 flex-1">
+              <label class="block text-sm">
+                <span class="mb-1 block font-medium">Novel title</span>
+                <MetadataSearch
+                  v-model="form.title"
+                  :selected-id="form.metadataId"
+                  placeholder="e.g. My Gift Lvl 9999 Unlimited Gacha"
+                  @select="applySuggestion"
+                  @clear="clearSuggestion"
+                />
+              </label>
+            </div>
+          </div>
+          <div
+            v-if="form.metadataId"
+            class="rounded-xl bg-surface-2 px-3 py-2 text-xs text-text-muted"
+          >
+            Metadata from <span class="font-semibold text-text">{{ form.metadataSource }}</span>
+            <template v-if="form.genres.length"> · {{ form.genres.slice(0, 4).join(', ') }}</template>
+          </div>
           <label class="block text-sm">
             <span class="mb-1 block font-medium">Author <span class="text-text-muted">(optional)</span></span>
             <input v-model="form.author" class="field" placeholder="Patrick Rothfuss" @keyup.enter="submitImport" />
+          </label>
+          <label v-if="hasMetadata" class="block text-sm">
+            <span class="mb-1 block font-medium">Description <span class="text-text-muted">(optional)</span></span>
+            <textarea
+              v-model="form.description"
+              class="field min-h-24 resize-y"
+              placeholder="Short synopsis…"
+            />
           </label>
           <p v-if="saveError" class="rounded-xl bg-danger/10 px-3 py-2 text-sm text-danger">{{ saveError }}</p>
         </div>

@@ -3,9 +3,45 @@ export interface Book {
   title: string
   author: string | null
   coverPath: string | null
+  description?: string | null
+  genres?: string[]
+  metadataSource?: string | null
+  metadataId?: string | null
   createdAt: number
   updatedAt: number
   chapterCount: number
+}
+
+/* ---- metadata search ---- */
+
+export interface MetadataSuggestion {
+  id: string
+  source: string
+  title: string
+  titleOriginal: string | null
+  author: string | null
+  year: number | null
+  coverUrl: string | null
+  description: string | null
+  genres: string[]
+  language: string | null
+  externalUrl: string | null
+  score: number
+}
+
+export interface MetadataSourceInfo {
+  id: string
+  name: string
+  requiresKey: boolean
+  docsUrl: string
+  description: string
+}
+
+export interface CoverResult {
+  path: string
+  relativePath: string
+  bytes: number
+  contentType: string
 }
 
 export interface Chapter {

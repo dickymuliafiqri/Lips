@@ -33,14 +33,57 @@ export const useLibraryStore = defineStore('library', () => {
     }
   }
 
-  async function createBook(title: string, author?: string): Promise<Book> {
-    const book = await call<Book>('create_book', { title, author: author || null })
+  async function createBook(
+    title: string,
+    author?: string,
+    extra?: {
+      coverPath?: string | null
+      description?: string | null
+      genres?: string[]
+      metadataSource?: string | null
+      metadataId?: string | null
+    },
+  ): Promise<Book> {
+    const book = await call<Book>('create_book', {
+      title,
+      author: author || null,
+      coverPath: extra?.coverPath ?? null,
+      description: extra?.description ?? null,
+      genres: extra?.genres ?? null,
+      metadataSource: extra?.metadataSource ?? null,
+      metadataId: extra?.metadataId ?? null,
+    })
     books.value = [book, ...books.value]
     return book
   }
 
-  async function updateBook(id: string, title: string, author?: string): Promise<Book> {
-    const book = await call<Book>('update_book', { id, title, author: author || null })
+  async function updateBook(
+    id: string,
+    title: string,
+    author?: string,
+    extra?: {
+      coverPath?: string | null
+      description?: string | null
+      genres?: string[]
+      metadataSource?: string | null
+      metadataId?: string | null
+    },
+  ): Promise<Book> {
+    // undefined = leave untouched, null = clear (matches the backend's
+    // Option<Option<String>>).
+    const args: Record<string, unknown> = {
+      id,
+      title,
+      author: author || null,
+    }
+    if (extra) {
+      if (extra.coverPath !== undefined) args.coverPath = extra.coverPath
+      if (extra.description !== undefined) args.description = extra.description
+      if (extra.genres !== undefined) args.genres = extra.genres
+      if (extra.metadataSource !== undefined) args.metadataSource = extra.metadataSource
+      if (extra.metadataId !== undefined) args.metadataId = extra.metadataId
+    }
+    const book = await call<Book>('update_book', args)
     const at = books.value.findIndex((b) => b.id === id)
     if (at >= 0) books.value[at] = book
     return book

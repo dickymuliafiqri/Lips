@@ -7,7 +7,7 @@ pub mod logging;
 pub mod metadata;
 pub mod metadata_commands;
 
-use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V6, SCHEMA_V7};
+use commands::{Db, MIGRATION_DESCRIPTION, SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8};
 use engine::EngineLoader;
 use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
@@ -56,6 +56,12 @@ fn sql_migrations() -> Vec<Migration> {
             version: 7,
             description: "application logs",
             sql: SCHEMA_V7,
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 8,
+            description: "book metadata",
+            sql: SCHEMA_V8,
             kind: MigrationKind::Up,
         },
     ]
@@ -177,6 +183,7 @@ pub fn run() {
             log_commands::log_native,
             metadata_commands::metadata_search,
             metadata_commands::metadata_sources,
+            metadata_commands::download_cover,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lips");

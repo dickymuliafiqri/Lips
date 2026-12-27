@@ -28,9 +28,12 @@ pub const SCHEMA_V6: &str = include_str!("../migrations/v6.sql");
 /// v7 migration: application log ring buffer.
 pub const SCHEMA_V7: &str = include_str!("../migrations/v7.sql");
 
+/// v8 migration: book metadata (description, genres, source record).
+pub const SCHEMA_V8: &str = include_str!("../migrations/v8.sql");
+
 /// One migration entry, shared by the tauri-plugin-sql migrator and the Rust
 /// fallback runner so both paths apply exactly the same SQL exactly once.
-pub const MIGRATION_VERSION: i64 = 7;
+pub const MIGRATION_VERSION: i64 = 8;
 pub const MIGRATION_DESCRIPTION: &str = "initial schema";
 
 pub struct Db(pub std::sync::Arc<std::sync::Mutex<Connection>>);
@@ -46,9 +49,45 @@ pub struct Book {
     pub title: String,
     pub author: Option<String>,
     pub cover_path: Option<String>,
+    pub description: Option<String>,
+    pub genres: Vec<String>,
+    pub metadata_source: Option<String>,
+    pub metadata_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub chapter_count: i64,
+}
+
+/// Columns selected for every `Book` read, in `book_from_row` order.
+const BOOK_COLUMNS: &str = "b.id, b.title, b.author, b.cover_path, b.description, b.genres,
+    b.metadata_source, b.metadata_id, b.created_at, b.updated_at";
+
+fn book_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Book> {
+    let genres_raw: Option<String> = r.get(5)?;
+    Ok(Book {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        author: r.get(2)?,
+        cover_path: r.get(3)?,
+        description: r.get(4)?,
+        genres: genres_raw
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default(),
+        metadata_source: r.get(6)?,
+        metadata_id: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+        chapter_count: r.get(10)?,
+    })
+}
+
+/// Stores genres as a JSON array (NULL when empty).
+fn genres_json(genres: &[String]) -> Option<String> {
+    if genres.is_empty() {
+        None
+    } else {
+        serde_json::to_string(genres).ok()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -216,6 +255,27 @@ CREATE TABLE IF NOT EXISTS jobs (
     if user_version < 7 {
         conn.execute_batch(SCHEMA_V7).map_err(|e| format!("schema v7: {e}"))?;
     }
+    if user_version < 8 {
+        // ALTER TABLE is not idempotent: skip columns that already exist.
+        for (column, decl) in [
+            ("description", "TEXT"),
+            ("genres", "TEXT"),
+            ("metadata_source", "TEXT"),
+            ("metadata_id", "TEXT"),
+        ] {
+            let has_col: i64 = conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM pragma_table_info('books') WHERE name = '{column}'"),
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            if has_col == 0 {
+                conn.execute_batch(&format!("ALTER TABLE books ADD COLUMN {column} {decl};"))
+                    .map_err(|e| format!("schema v8 {column}: {e}"))?;
+            }
+        }
+    }
     conn.execute_batch(&format!("PRAGMA user_version = {MIGRATION_VERSION};"))
         .map_err(|e| format!("user_version set: {e}"))?;
     Ok(())
@@ -354,54 +414,68 @@ fn hard_split(text: &str, max: usize) -> Vec<String> {
 pub async fn list_books(db: State<'_, Db>) -> CmdResult<Vec<Book>> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
-        .prepare(
-            "SELECT b.id, b.title, b.author, b.cover_path, b.created_at, b.updated_at,
+        .prepare(&format!(
+            "SELECT {BOOK_COLUMNS},
                     (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id)
-             FROM books b ORDER BY b.updated_at DESC",
-        )
+             FROM books b ORDER BY b.updated_at DESC"
+        ))
         .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(Book {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                author: r.get(2)?,
-                cover_path: r.get(3)?,
-                created_at: r.get(4)?,
-                updated_at: r.get(5)?,
-                chapter_count: r.get(6)?,
-            })
-        })
-        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], book_from_row).map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn create_book(
     db: State<'_, Db>,
     title: String,
     author: Option<String>,
+    cover_path: Option<String>,
+    description: Option<String>,
+    genres: Option<Vec<String>>,
+    metadata_source: Option<String>,
+    metadata_id: Option<String>,
 ) -> CmdResult<Book> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     let id = new_id();
     let now = now_ms();
+    let genres = genres.unwrap_or_default();
     conn.execute(
-        "INSERT INTO books (id, title, author, cover_path, created_at, updated_at)
-         VALUES (?1, ?2, ?3, NULL, ?4, ?5)",
-        rusqlite::params![id, title, author, now, now],
+        "INSERT INTO books (id, title, author, cover_path, description, genres,
+                            metadata_source, metadata_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        rusqlite::params![
+            id,
+            title,
+            author,
+            cover_path,
+            description,
+            genres_json(&genres),
+            metadata_source,
+            metadata_id,
+            now,
+            now
+        ],
     )
     .map_err(|e| e.to_string())?;
     logging::with_context(
         Level::Info,
         "lips::library",
         "book created",
-        serde_json::json!({ "bookId": id, "title": title }),
+        serde_json::json!({
+            "bookId": id, "title": title,
+            "hasCover": cover_path.is_some(), "metadataSource": metadata_source,
+        }),
     );
     Ok(Book {
         id,
         title,
         author,
-        cover_path: None,
+        cover_path,
+        description,
+        genres,
+        metadata_source,
+        metadata_id,
         created_at: now,
         updated_at: now,
         chapter_count: 0,
@@ -412,25 +486,13 @@ pub async fn create_book(
 pub async fn get_book(db: State<'_, Db>, id: String) -> CmdResult<Option<Book>> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
-        .prepare(
-            "SELECT b.id, b.title, b.author, b.cover_path, b.created_at, b.updated_at,
+        .prepare(&format!(
+            "SELECT {BOOK_COLUMNS},
                     (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id)
-             FROM books b WHERE b.id = ?1",
-        )
+             FROM books b WHERE b.id = ?1"
+        ))
         .map_err(|e| e.to_string())?;
-    let mut rows = stmt
-        .query_map([id], |r| {
-            Ok(Book {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                author: r.get(2)?,
-                cover_path: r.get(3)?,
-                created_at: r.get(4)?,
-                updated_at: r.get(5)?,
-                chapter_count: r.get(6)?,
-            })
-        })
-        .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query_map([id], book_from_row).map_err(|e| e.to_string())?;
     match rows.next() {
         Some(row) => row.map(Some).map_err(|e| e.to_string()),
         None => Ok(None),
@@ -730,21 +792,13 @@ pub async fn list_segments(db: State<'_, Db>, chapter_id: String) -> CmdResult<V
 
 fn query_book(conn: &Connection, id: &str) -> CmdResult<Book> {
     conn.query_row(
-        "SELECT b.id, b.title, b.author, b.cover_path, b.created_at, b.updated_at,
-                (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id)
-         FROM books b WHERE b.id = ?1",
+        &format!(
+            "SELECT {BOOK_COLUMNS},
+                    (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id)
+             FROM books b WHERE b.id = ?1"
+        ),
         [id],
-        |r| {
-            Ok(Book {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                author: r.get(2)?,
-                cover_path: r.get(3)?,
-                created_at: r.get(4)?,
-                updated_at: r.get(5)?,
-                chapter_count: r.get(6)?,
-            })
-        },
+        book_from_row,
     )
     .map_err(|e| format!("book {id}: {e}"))
 }
@@ -837,7 +891,24 @@ fn remove_segment_audio(data_dir: &PathBuf, rel: &Option<String>) {
     }
 }
 
-fn update_book_conn(conn: &Connection, id: &str, title: &str, author: Option<&str>) -> CmdResult<Book> {
+/// Optional fields of an update: `Some` replaces the column (including
+/// `Some(None)` to clear it), `None` leaves it untouched.
+#[derive(Default, Clone)]
+pub struct BookMetadataUpdate {
+    pub cover_path: Option<Option<String>>,
+    pub description: Option<Option<String>>,
+    pub genres: Option<Vec<String>>,
+    pub metadata_source: Option<Option<String>>,
+    pub metadata_id: Option<Option<String>>,
+}
+
+fn update_book_conn(
+    conn: &Connection,
+    id: &str,
+    title: &str,
+    author: Option<&str>,
+    meta: &BookMetadataUpdate,
+) -> CmdResult<Book> {
     let title = title.trim();
     if title.is_empty() {
         return Err("book title must not be empty".into());
@@ -848,6 +919,29 @@ fn update_book_conn(conn: &Connection, id: &str, title: &str, author: Option<&st
         rusqlite::params![title, author, now, id],
     )
     .map_err(|e| e.to_string())?;
+    if let Some(cover) = &meta.cover_path {
+        conn.execute("UPDATE books SET cover_path = ?1 WHERE id = ?2", rusqlite::params![cover, id])
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(description) = &meta.description {
+        conn.execute("UPDATE books SET description = ?1 WHERE id = ?2", rusqlite::params![description, id])
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(genres) = &meta.genres {
+        conn.execute(
+            "UPDATE books SET genres = ?1 WHERE id = ?2",
+            rusqlite::params![genres_json(genres), id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(source) = &meta.metadata_source {
+        conn.execute("UPDATE books SET metadata_source = ?1 WHERE id = ?2", rusqlite::params![source, id])
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(metadata_id) = &meta.metadata_id {
+        conn.execute("UPDATE books SET metadata_id = ?1 WHERE id = ?2", rusqlite::params![metadata_id, id])
+            .map_err(|e| e.to_string())?;
+    }
     query_book(conn, id)
 }
 
@@ -913,14 +1007,27 @@ fn update_chapter_conn(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn update_book(
     db: State<'_, Db>,
     id: String,
     title: String,
     author: Option<String>,
+    cover_path: Option<Option<String>>,
+    description: Option<Option<String>>,
+    genres: Option<Vec<String>>,
+    metadata_source: Option<Option<String>>,
+    metadata_id: Option<Option<String>>,
 ) -> CmdResult<Book> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    update_book_conn(&conn, &id, &title, author.as_deref())
+    let meta = BookMetadataUpdate {
+        cover_path,
+        description,
+        genres,
+        metadata_source,
+        metadata_id,
+    };
+    update_book_conn(&conn, &id, &title, author.as_deref(), &meta)
 }
 
 #[tauri::command]
@@ -1156,7 +1263,7 @@ mod crud_tests {
     fn test_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        for sql in [SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7] {
+        for sql in [SCHEMA, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8] {
             conn.execute_batch(sql).unwrap();
         }
         conn
@@ -1165,7 +1272,8 @@ mod crud_tests {
     fn seed(conn: &Connection) {
         let now = now_ms();
         conn.execute_batch(&format!(
-            "INSERT INTO books VALUES ('b1', 'Novel', 'Penulis', NULL, {now}, {now});
+            "INSERT INTO books (id, title, author, cover_path, created_at, updated_at)
+               VALUES ('b1', 'Novel', 'Penulis', NULL, {now}, {now});
              INSERT INTO volumes VALUES ('v1', 'b1', 0, 'Volume 1', {now}, {now});
              INSERT INTO chapters (id, book_id, idx, title, raw_text, created_at, updated_at, volume_id)
                VALUES ('c1', 'b1', 0, 'Bab 1', 'Satu.\n\nDua.', {now}, {now}, 'v1');
@@ -1180,10 +1288,45 @@ mod crud_tests {
     fn update_book_changes_title_and_author() {
         let conn = test_db();
         seed(&conn);
-        let book = update_book_conn(&conn, "b1", "Judul Baru", Some("Penulis Lain")).unwrap();
+        let book =
+            update_book_conn(&conn, "b1", "Judul Baru", Some("Penulis Lain"), &BookMetadataUpdate::default())
+                .unwrap();
         assert_eq!(book.title, "Judul Baru");
         assert_eq!(book.author.as_deref(), Some("Penulis Lain"));
         assert_eq!(book.chapter_count, 1);
+    }
+
+    #[test]
+    fn update_book_sets_and_clears_metadata() {
+        let conn = test_db();
+        seed(&conn);
+        let meta = BookMetadataUpdate {
+            cover_path: Some(Some("covers/abc.jpg".into())),
+            description: Some(Some("Sinopsis".into())),
+            genres: Some(vec!["Fantasy".into(), "Adventure".into()]),
+            metadata_source: Some(Some("anilist".into())),
+            metadata_id: Some(Some("137514".into())),
+        };
+        let book = update_book_conn(&conn, "b1", "Novel", Some("Penulis"), &meta).unwrap();
+        assert_eq!(book.cover_path.as_deref(), Some("covers/abc.jpg"));
+        assert_eq!(book.description.as_deref(), Some("Sinopsis"));
+        assert_eq!(book.genres, vec!["Fantasy", "Adventure"]);
+        assert_eq!(book.metadata_source.as_deref(), Some("anilist"));
+        assert_eq!(book.metadata_id.as_deref(), Some("137514"));
+
+        // None leaves the value untouched, Some(None) clears it.
+        let meta = BookMetadataUpdate {
+            cover_path: Some(None),
+            ..Default::default()
+        };
+        let book = update_book_conn(&conn, "b1", "Novel", Some("Penulis"), &meta).unwrap();
+        assert_eq!(book.cover_path, None);
+        assert_eq!(book.description.as_deref(), Some("Sinopsis"), "untouched");
+        assert_eq!(book.genres, vec!["Fantasy", "Adventure"], "untouched");
+
+        // The row is persisted, not just returned.
+        let listed = query_book(&conn, "b1").unwrap();
+        assert_eq!(listed.metadata_source.as_deref(), Some("anilist"));
     }
 
     #[test]
