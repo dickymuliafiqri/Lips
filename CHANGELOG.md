@@ -23,6 +23,14 @@ the machine-generated release log.
 
 
 
+
+
+## [v0.1.5] - 2026-12-28
+
+### Fixed
+
+- real update check state in dialog; stop autoplay chaining without playback (`27c254e`)
+
 ## [v0.1.4] - 2026-12-28
 
 ### Added
