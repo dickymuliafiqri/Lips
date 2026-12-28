@@ -21,6 +21,14 @@ the machine-generated release log.
 
 
 
+
+
+## [v0.1.4] - 2026-12-28
+
+### Added
+
+- reading experience - running titles, active chain, recent listening, autoplay, auto generate (`1ab9917`)
+
 ## [v0.1.3] - 2026-12-27
 
 ### Added
