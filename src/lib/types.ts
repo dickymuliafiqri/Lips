@@ -44,6 +44,26 @@ export interface CoverResult {
   contentType: string
 }
 
+/* ---- continue listening ---- */
+
+export interface RecentListening {
+  bookId: string
+  bookTitle: string
+  bookAuthor: string | null
+  coverPath: string | null
+  chapterId: string
+  chapterTitle: string
+  chapterIdx: number
+  volumeId: string | null
+  volumeTitle: string | null
+  volumeIdx: number | null
+  segmentId: string | null
+  segmentIdx: number
+  positionMs: number
+  speed: number
+  updatedAt: number
+}
+
 /* ---- auto update ---- */
 
 export interface UpdateInfo {

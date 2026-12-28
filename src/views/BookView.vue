@@ -2,11 +2,14 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { ArrowLeft, BookText, ChevronDown, FileUp, FolderPlus, Pencil, Plus, Trash2, Upload, X } from 'lucide-vue-next'
+import { ArrowLeft, AudioLines, BookText, ChevronDown, FileUp, FolderPlus, Pencil, Play, Plus, Trash2, Upload, X } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
+import { useActive } from '@/lib/activity'
+import { loadSpot } from '@/lib/spots'
 import { parsePdfFile, type PdfImportPreview } from '@/lib/pdfImport'
 import { logger } from '@/lib/logger'
 import PdfImportDialog from '@/components/library/PdfImportDialog.vue'
+import RunningText from '@/components/common/RunningText.vue'
 import { formatCount, formatDate } from '@/lib/format'
 import { splitParagraphs, truncate } from '@/lib/text'
 import { isTauri } from '@/lib/tauri'
@@ -17,6 +20,30 @@ import type { Book, Chapter, Volume } from '@/lib/types'
 const route = useRoute()
 const router = useRouter()
 const store = useLibraryStore()
+const active = useActive()
+
+/** True when the player is on a chapter of the given volume of this novel. */
+function isActiveVolume(volumeId: string | null): boolean {
+  return !!active.value && active.value.bookId === bookId.value && active.value.volumeId === volumeId
+}
+
+function isActiveChapter(chapterId: string): boolean {
+  return !!active.value && active.value.bookId === bookId.value && active.value.chapterId === chapterId
+}
+
+/** Saved resume position of a chapter (or null). */
+function chapterSpot(chapterId: string) {
+  return loadSpot(chapterId)
+}
+
+function chapterSpotLabel(chapterId: string): string {
+  const spot = loadSpot(chapterId)
+  if (!spot) return ''
+  const seconds = Math.round((spot.positionMs ?? 0) / 1000)
+  const mm = Math.floor(seconds / 60)
+  const ss = String(seconds % 60).padStart(2, '0')
+  return `Last heard · paragraph ${spot.idx + 1} · ${mm}:${ss}`
+}
 
 const bookId = computed(() => String(route.params.id))
 const book = ref<Book | null>(null)
@@ -289,9 +316,11 @@ function chaptersOf(volumeId: string): Chapter[] {
         />
         <div class="min-w-0">
           <div class="eyebrow">Novel</div>
-          <h1 class="font-display mt-1 truncate text-3xl font-semibold md:text-4xl">
-            {{ book?.title || 'Novel' }}
-          </h1>
+          <RunningText
+            tag="h1"
+            :text="book?.title || 'Novel'"
+            class="font-display mt-1 text-3xl font-semibold md:text-4xl"
+          />
         <p class="mt-1 text-sm text-text-muted">
           {{ book?.author || 'Unknown author' }}
           <span v-if="volumes.length">
@@ -360,27 +389,42 @@ function chaptersOf(volumeId: string): Chapter[] {
     <template v-else>
       <!-- Volumes with their chapters -->
       <section v-for="volume in volumes" :key="volume.id" class="mt-6">
-        <div class="flex items-center justify-between gap-3">
-          <h2 class="flex min-w-0 items-center text-sm font-semibold">
-            <button
-              class="press flex min-w-0 items-center gap-2 rounded-full py-1 pl-1 pr-2 text-left hover:bg-surface-2"
-              :aria-expanded="isExpanded(volume.id)"
-              :aria-controls="`volume-${volume.id}-chapters`"
-              :title="isExpanded(volume.id) ? 'Hide the chapters of this volume' : 'Show the chapters of this volume'"
-              @click="toggleVolume(volume.id)"
+        <!-- Row 1: index + full-width title (running text) -->
+        <h2 class="min-w-0 text-sm font-semibold">
+          <button
+            class="press flex w-full min-w-0 items-center gap-2 rounded-2xl py-1 pl-1 pr-2 text-left hover:bg-surface-2"
+            :aria-expanded="isExpanded(volume.id)"
+            :aria-controls="`volume-${volume.id}-chapters`"
+            :title="isExpanded(volume.id) ? 'Hide the chapters of this volume' : 'Show the chapters of this volume'"
+            @click="toggleVolume(volume.id)"
+          >
+            <ChevronDown
+              :size="15"
+              class="shrink-0 text-text-muted transition-transform"
+              :class="isExpanded(volume.id) ? 'rotate-180' : ''"
+            />
+            <span class="w-6 shrink-0 text-right font-display text-base tabular-nums text-text">
+              {{ volume.idx + 1 }}
+            </span>
+            <RunningText
+              :text="volume.title"
+              class="min-w-0 flex-1"
+              :class="isActiveVolume(volume.id) ? 'text-marmalade-700 dark:text-marmalade-300' : ''"
+            />
+            <span
+              v-if="isActiveVolume(volume.id)"
+              class="flex shrink-0 items-center gap-1 text-[11px] font-semibold text-marmalade-700 dark:text-marmalade-300"
             >
-              <ChevronDown
-                :size="15"
-                class="shrink-0 text-text-muted transition-transform"
-                :class="isExpanded(volume.id) ? 'rotate-180' : ''"
-              />
-              <span class="chip chip-accent shrink-0">Volume {{ volume.idx + 1 }}</span>
-              <span class="truncate">{{ volume.title }}</span>
-              <span class="shrink-0 text-xs font-normal text-text-muted">
-                · {{ formatCount(chaptersOf(volume.id).length, 'chapter') }}
-              </span>
-            </button>
-          </h2>
+              <AudioLines :size="13" />
+              {{ active?.playing ? 'Playing' : 'Active' }}
+            </span>
+          </button>
+        </h2>
+        <!-- Row 2: count + actions -->
+        <div class="mt-1 flex items-center justify-between gap-3 pl-8">
+          <span class="min-w-0 truncate text-xs text-text-muted">
+            {{ formatCount(chaptersOf(volume.id).length, 'chapter') }}
+          </span>
           <div class="flex shrink-0 items-center gap-1">
             <button
               class="press flex h-8 w-8 items-center justify-center rounded-full bg-surface-2 text-text-muted hover:text-text"
@@ -424,23 +468,42 @@ function chaptersOf(volumeId: string): Chapter[] {
           class="mt-3 flex flex-col gap-3"
         >
           <li v-for="chapter in chaptersOf(volume.id)" :key="chapter.id">
-            <div class="card press group flex items-stretch gap-1 p-2 hover:border-marmalade/60 hover:shadow-sm">
+            <div
+              class="card press group flex items-stretch gap-1 p-2 hover:border-marmalade/60 hover:shadow-sm"
+              :class="isActiveChapter(chapter.id) ? '!border-marmalade' : ''"
+            >
               <button
                 class="flex min-w-0 flex-1 items-center gap-4 p-2 text-left"
                 @click="router.push(`/chapter/${chapter.id}`)"
               >
-                <div class="w-11 shrink-0 text-center font-display text-lg font-semibold text-text-muted">
-                  {{ chapter.idx + 1 }}
+                <div
+                  class="w-11 shrink-0 text-center font-display text-lg font-semibold"
+                  :class="isActiveChapter(chapter.id) ? 'text-marmalade-600' : 'text-text-muted'"
+                >
+                  <AudioLines v-if="isActiveChapter(chapter.id) && active?.playing" :size="18" class="mx-auto" />
+                  <template v-else>{{ chapter.idx + 1 }}</template>
                 </div>
                 <div class="min-w-0 flex-1">
-                  <div class="font-display truncate text-[17px] font-semibold">{{ chapter.title }}</div>
-                  <div class="mt-1 flex items-center gap-2 text-xs text-text-muted">
+                  <RunningText :text="chapter.title" class="font-display text-[17px] font-semibold" />
+                  <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-muted">
                     <span class="chip chip-muted">{{ formatCount(chapter.segmentCount, 'paragraph') }}</span>
                     <span>{{ formatDate(chapter.updatedAt) }}</span>
+                    <span v-if="chapterSpotLabel(chapter.id)" class="chip chip-accent">
+                      {{ chapterSpotLabel(chapter.id) }}
+                    </span>
                   </div>
                 </div>
               </button>
               <div class="flex shrink-0 flex-col justify-center gap-1 pr-1">
+                <button
+                  v-if="chapterSpot(chapter.id)"
+                  class="press flex h-8 w-8 items-center justify-center rounded-full bg-marmalade/15 text-marmalade-700 hover:bg-marmalade/25 dark:text-marmalade-300"
+                  title="Continue this chapter where you stopped"
+                  aria-label="Continue chapter"
+                  @click="router.push(`/chapter/${chapter.id}?resume=1`)"
+                >
+                  <Play :size="13" />
+                </button>
                 <button
                   class="press flex h-8 w-8 items-center justify-center rounded-full bg-surface-2 text-text-muted hover:text-text"
                   title="Edit chapter"
@@ -498,7 +561,7 @@ function chaptersOf(volumeId: string): Chapter[] {
                   {{ chapter.idx + 1 }}
                 </div>
                 <div class="min-w-0 flex-1">
-                  <div class="font-display truncate text-[17px] font-semibold">{{ chapter.title }}</div>
+                  <RunningText :text="chapter.title" class="font-display text-[17px] font-semibold" />
                   <div class="mt-1 flex items-center gap-2 text-xs text-text-muted">
                     <span class="chip chip-muted">{{ formatCount(chapter.segmentCount, 'paragraph') }}</span>
                     <span>{{ formatDate(chapter.updatedAt) }}</span>

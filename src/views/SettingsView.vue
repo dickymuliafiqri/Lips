@@ -19,6 +19,7 @@ import {
   RotateCcw,
   ScrollText,
   ShieldCheck,
+  Sparkles,
   Sun,
   Timer,
 } from 'lucide-vue-next'
@@ -176,6 +177,29 @@ const FORMAT_OPTIONS = [
           <span
             class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow transition-all"
             :class="reading.settings.value.autoplayNextChapter ? 'left-[22px]' : 'left-0.5'"
+          />
+        </button>
+      </div>
+      <div class="mt-4 flex items-center justify-between gap-4 border-t border-border pt-4">
+        <div class="flex items-center gap-2">
+          <Sparkles :size="16" :stroke-width="1.8" class="text-text-muted" />
+          <div>
+            <h2 class="font-semibold">Auto generate next chapter</h2>
+            <p class="mt-0.5 text-xs text-text-muted">
+              Make the audio of the next chapter in the background, one chapter ahead at most.
+            </p>
+          </div>
+        </div>
+        <button
+          role="switch"
+          :aria-checked="reading.settings.value.autoGenerateNextChapter"
+          class="press relative h-6 w-11 shrink-0 rounded-full transition-colors"
+          :class="reading.settings.value.autoGenerateNextChapter ? 'bg-marmalade' : 'bg-surface-2'"
+          @click="reading.set('autoGenerateNextChapter', !reading.settings.value.autoGenerateNextChapter)"
+        >
+          <span
+            class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow transition-all"
+            :class="reading.settings.value.autoGenerateNextChapter ? 'left-[22px]' : 'left-0.5'"
           />
         </button>
       </div>

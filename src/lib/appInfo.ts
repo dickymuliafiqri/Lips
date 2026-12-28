@@ -11,7 +11,7 @@ export interface AppRelease {
 
 export const APP_RELEASES: AppRelease[] = [
   {
-    version: '0.1.3',
+    version: '0.1.4',
     date: '2026-12-27',
     highlights: [
       'Check for updates inside the app: read the release notes, download the APK and install it.',
@@ -43,4 +43,4 @@ export const APP_RELEASES: AppRelease[] = [
   },
 ]
 
-export const APP_VERSION = '0.1.3'
+export const APP_VERSION = '0.1.4'

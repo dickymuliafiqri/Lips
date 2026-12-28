@@ -1256,6 +1256,86 @@ pub async fn clear_chapter_spot(db: State<'_, Db>, chapter_id: String) -> CmdRes
     Ok(())
 }
 
+/// One book in the "Continue listening" list: its most recent chapter spot.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentListening {
+    pub book_id: String,
+    pub book_title: String,
+    pub book_author: Option<String>,
+    pub cover_path: Option<String>,
+    pub chapter_id: String,
+    pub chapter_title: String,
+    pub chapter_idx: i64,
+    pub volume_id: Option<String>,
+    pub volume_title: Option<String>,
+    pub volume_idx: Option<i64>,
+    pub segment_id: Option<String>,
+    pub segment_idx: i64,
+    pub position_ms: i64,
+    pub speed: f64,
+    pub updated_at: i64,
+}
+
+/// Books most recently listened to, one entry per book (newest first), so
+/// the Library can offer a "continue listening" rail that jumps straight to
+/// the last chapter and position.
+#[tauri::command]
+pub async fn list_recent_listening(
+    db: State<'_, Db>,
+    limit: Option<i64>,
+) -> CmdResult<Vec<RecentListening>> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let limit = limit.unwrap_or(10).clamp(1, 50);
+    let mut stmt = conn
+        .prepare(
+            "SELECT b.id, b.title, b.author, b.cover_path,
+                    c.id, c.title, c.idx,
+                    v.id, v.title, v.idx,
+                    s.segment_id, s.idx, s.position_ms, s.speed, s.updated_at
+             FROM chapter_spots s
+             JOIN chapters c ON c.id = s.chapter_id
+             JOIN books b ON b.id = c.book_id
+             LEFT JOIN volumes v ON v.id = c.volume_id
+             ORDER BY s.updated_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(RecentListening {
+                book_id: r.get(0)?,
+                book_title: r.get(1)?,
+                book_author: r.get(2)?,
+                cover_path: r.get(3)?,
+                chapter_id: r.get(4)?,
+                chapter_title: r.get(5)?,
+                chapter_idx: r.get(6)?,
+                volume_id: r.get(7)?,
+                volume_title: r.get(8)?,
+                volume_idx: r.get(9)?,
+                segment_id: r.get(10)?,
+                segment_idx: r.get(11)?,
+                position_ms: r.get(12)?,
+                speed: r.get(13)?,
+                updated_at: r.get(14)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    // Rows are newest first: keep the first occurrence of every book.
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for row in rows {
+        let row = row.map_err(|e| e.to_string())?;
+        if seen.insert(row.book_id.clone()) {
+            out.push(row);
+            if out.len() as i64 >= limit {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod crud_tests {
     use super::*;

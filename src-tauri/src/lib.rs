@@ -148,6 +148,7 @@ pub fn run() {
             commands::get_chapter_spots,
             commands::save_chapter_spot,
             commands::clear_chapter_spot,
+            commands::list_recent_listening,
             commands::list_volumes,
             commands::get_volume,
             commands::create_volume,

@@ -2,21 +2,29 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { BookAudio, ChevronRight, Pencil, Plus, Search, Trash2, X } from 'lucide-vue-next'
+import { BookAudio, ChevronRight, Pencil, Play, Plus, Search, Trash2, X } from 'lucide-vue-next'
 import { useLibraryStore } from '@/stores/library'
 import { useMetadataStore } from '@/stores/metadata'
 import { useUpdateStore } from '@/stores/update'
+import { useActive } from '@/lib/activity'
 import { call, isTauri } from '@/lib/tauri'
 import { logger } from '@/lib/logger'
 import { formatCount, formatDate } from '@/lib/format'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import RunningText from '@/components/common/RunningText.vue'
 import MetadataSearch from '@/components/library/MetadataSearch.vue'
-import type { Book, CoverResult, MetadataSuggestion } from '@/lib/types'
+import type { Book, CoverResult, MetadataSuggestion, RecentListening } from '@/lib/types'
 
 const store = useLibraryStore()
 const metadata = useMetadataStore()
 const update = useUpdateStore()
+const active = useActive()
 const router = useRouter()
+
+/** True when the player is currently on a chapter of this novel. */
+function isActiveBook(bookId: string): boolean {
+  return !!active.value && active.value.bookId === bookId
+}
 
 const dialogOpen = ref(false)
 const saving = ref(false)
@@ -35,9 +43,34 @@ const form = ref({
 const editingBook = ref<Book | null>(null)
 const deletingBook = ref<Book | null>(null)
 const deleting = ref(false)
+const recent = ref<RecentListening[]>([])
+
+async function loadRecent() {
+  if (!isTauri()) return
+  try {
+    recent.value = await call<RecentListening[]>('list_recent_listening', { limit: 10 })
+  } catch (e) {
+    logger.warn('lips::library', 'failed to load recent listening', { error: String(e) })
+  }
+}
+
+function openRecent(item: RecentListening) {
+  void router.push({ name: 'chapter', params: { id: item.chapterId }, query: { resume: '1' } })
+}
+
+function recentMeta(item: RecentListening): string {
+  const parts: string[] = []
+  if (item.volumeIdx !== null && item.volumeIdx !== undefined) parts.push(`Vol. ${item.volumeIdx + 1}`)
+  parts.push(`Ch. ${item.chapterIdx + 1}`)
+  parts.push(`¶ ${item.segmentIdx + 1}`)
+  return parts.join(' · ')
+}
 
 onMounted(() => {
-  if (isTauri()) store.loadBooks()
+  if (isTauri()) {
+    void store.loadBooks()
+    void loadRecent()
+  }
 })
 
 const canSave = computed(() => form.value.title.trim().length > 0)
@@ -212,6 +245,46 @@ async function submitImport() {
       </button>
     </div>
 
+    <div
+      v-if="recent.length > 0"
+      class="mt-5"
+      aria-label="Continue listening"
+    >
+      <div class="mb-1.5 flex items-center justify-between">
+        <h2 class="text-sm font-semibold">Continue listening</h2>
+        <span class="text-[11px] text-text-muted">Most recent first</span>
+      </div>
+      <ul class="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2">
+        <li
+          v-for="item in recent"
+          :key="item.bookId"
+          class="w-40 shrink-0 snap-start"
+        >
+          <button
+            class="card press flex w-full flex-col gap-2 p-2 text-left hover:border-marmalade/60 hover:shadow-sm"
+            @click="openRecent(item)"
+          >
+            <div class="h-32 w-full overflow-hidden rounded-lg bg-surface-2">
+              <img
+                v-if="item.coverPath"
+                :src="coverSrc(item.coverPath)"
+                alt=""
+                class="h-full w-full object-cover"
+              />
+              <div v-else class="flex h-full w-full items-center justify-center text-marmalade-600">
+                <BookAudio :size="26" :stroke-width="1.8" />
+              </div>
+            </div>
+            <RunningText :text="item.bookTitle" class="text-xs font-semibold" />
+            <RunningText :text="item.chapterTitle" class="text-[11px] text-text-muted" />
+            <span class="text-[10px] font-semibold uppercase tracking-wide text-marmalade-700 dark:text-marmalade-300">
+              {{ recentMeta(item) }}
+            </span>
+          </button>
+        </li>
+      </ul>
+    </div>
+
     <div class="relative mt-6">
       <Search :size="18" class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-text-muted" />
       <input
@@ -258,7 +331,10 @@ async function submitImport() {
 
     <ul v-else class="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
       <li v-for="(book, index) in store.filteredBooks" :key="book.id" class="rise" :style="{ animationDelay: `${Math.min(index, 8) * 35}ms` }">
-        <div class="card press group flex items-stretch gap-1 p-2 hover:border-marmalade/60 hover:shadow-sm">
+        <div
+          class="card press group flex items-stretch gap-1 p-2 hover:border-marmalade/60 hover:shadow-sm"
+          :class="isActiveBook(book.id) ? '!border-marmalade' : ''"
+        >
           <button
             class="flex min-w-0 flex-1 items-center gap-4 p-2 text-left"
             @click="router.push(`/book/${book.id}`)"
@@ -276,8 +352,16 @@ async function submitImport() {
               <BookAudio :size="22" :stroke-width="2" />
             </div>
             <div class="min-w-0 flex-1">
-              <div class="font-display truncate text-[17px] font-semibold">{{ book.title }}</div>
+              <RunningText :text="book.title" class="font-display text-[17px] font-semibold" />
               <div class="truncate text-sm text-text-muted">{{ book.author || 'Unknown author' }}</div>
+              <div v-if="isActiveBook(book.id) && active" class="mt-1 flex items-center gap-1 truncate text-xs font-semibold text-marmalade-700 dark:text-marmalade-300">
+                <Play :size="11" class="shrink-0" />
+                <span class="truncate">
+                  {{ active.playing ? 'Playing' : 'Active' }} ·
+                  {{ active.volumeNumber ? `Vol. ${active.volumeNumber} · ` : '' }}Ch.
+                  {{ active.chapterNumber }}{{ active.chapterTitle ? ` · ${active.chapterTitle}` : '' }}
+                </span>
+              </div>
               <div class="mt-1.5 flex items-center gap-2 text-xs text-text-muted">
                 <span class="chip chip-muted">{{ formatCount(book.chapterCount, 'chapter') }}</span>
                 <span>{{ formatDate(book.updatedAt) }}</span>

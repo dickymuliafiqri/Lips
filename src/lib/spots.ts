@@ -63,7 +63,13 @@ export function saveSpot(
   chapterId: string,
   spot: Omit<ChapterSpot, 'chapterId' | 'speed'> & { chapterId?: string; speed?: number },
 ) {
-  const full: ChapterSpot = { ...spot, chapterId, speed: spot.speed ?? 1 }
+  const previous = cache[chapterId]
+  const full: ChapterSpot = {
+    ...spot,
+    chapterId,
+    // Keep the remembered speed when the caller does not have one.
+    speed: spot.speed ?? previous?.speed ?? 1,
+  }
   cache[chapterId] = full
   writeLocal(cache)
   persist(full)

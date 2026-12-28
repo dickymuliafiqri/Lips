@@ -37,8 +37,12 @@ import { call, isTauri } from '@/lib/tauri'
 import { logger } from '@/lib/logger'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import RestartConfirmDialog from '@/components/common/RestartConfirmDialog.vue'
+import RunningText from '@/components/common/RunningText.vue'
 import { clearSpot, loadSpot, loadSpots, saveSpot, wouldRestart, type ChapterSpot } from '@/lib/spots'
 import { nativeStartKeepAlive, nativeStopKeepAlive } from '@/lib/nativePlayer'
+import { setActive, patchActive, useActive } from '@/lib/activity'
+import { nextChapterAfter, shouldAutoplayNext, shouldAutoGenerateNext } from '@/lib/autoplay'
+import { useReadingSettings } from '@/composables/useSettings'
 import type { Chapter, Segment, SegmentEffort, SegmentStatus, Volume } from '@/lib/types'
 
 const route = useRoute()
@@ -50,6 +54,12 @@ const player = usePlayerStore()
 
 const chapterId = computed(() => String(route.params.id))
 const chapter = ref<Chapter | null>(null)
+const bookTitle = ref('')
+const bookChapters = ref<Chapter[]>([])
+const reading = useReadingSettings()
+const autoplayNotice = ref<string | null>(null)
+/** Chapter queued by "auto generate next chapter" (started when the current job ends). */
+const queuedNextChapterId = ref<string | null>(null)
 const bookId = computed(() => chapter.value?.bookId ?? '')
 const exporting = ref<string | null>(null)
 const exportResult = ref<string | null>(null)
@@ -324,6 +334,78 @@ function resetSelectionSync() {
   selectionTouched.value = false
 }
 
+const activeVolume = computed(() => {
+  if (!chapter.value) return null
+  const id = chapter.value.volumeId
+  return volumes.value.find((v) => v.id === id) ?? null
+})
+
+/** Active chain record (for marking the breadcrumb parts). */
+const active = useActive()
+
+/** Publishes the active novel/volume/chapter/paragraph chain for other pages. */
+function syncActive() {
+  const ch = chapter.value
+  if (!ch) return
+  const vol = activeVolume.value
+  const track = player.current
+  setActive({
+    bookId: ch.bookId,
+    bookTitle: bookTitle.value,
+    volumeId: vol?.id ?? null,
+    volumeTitle: vol?.title ?? null,
+    volumeNumber: vol ? vol.idx + 1 : null,
+    chapterId: ch.id,
+    chapterTitle: ch.title,
+    chapterNumber: ch.idx + 1,
+    segmentId: track?.segmentId ?? null,
+    paragraphNumber: track ? track.idx + 1 : null,
+    playing: player.playing,
+    at: Date.now(),
+  })
+}
+
+watch(
+  () => [player.current?.segmentId, player.playing] as const,
+  () => {
+    if (!chapter.value) return
+    patchActive({
+      segmentId: player.current?.segmentId ?? null,
+      paragraphNumber: player.current ? player.current.idx + 1 : null,
+      playing: player.playing,
+    })
+  },
+)
+
+// Keeps the record fresh when the chapter title changes after an edit.
+watch(
+  () => chapter.value?.title,
+  () => syncActive(),
+)
+
+/** Consumes `?autoplay=1` (set by autoplay next chapter) once. */
+async function handleAutoplayQuery() {
+  if (route.query.autoplay !== '1') return
+  const query = { ...route.query }
+  delete query.autoplay
+  void router.replace({ query })
+  const autoGenerate = reading.settings.value.autoGenerateNextChapter === true
+  const ready = segments.value.some((s) => s.status === 'done')
+  const pending = segments.value.filter((s) => s.status !== 'done').length
+  if (!ready && pending > 0 && autoGenerate) {
+    logger.info('lips::autoplay', 'autoplaying: generating the chapter first', {
+      chapterId: chapterId.value,
+      pending,
+    })
+    await startGeneration()
+    return
+  }
+  if (ready) {
+    logger.info('lips::autoplay', 'autoplaying the chapter', { chapterId: chapterId.value })
+    playChapterFromStart()
+  }
+}
+
 async function load() {
   if (!isTauri()) {
     loading.value = false
@@ -337,11 +419,19 @@ async function load() {
     await loadSpots()
     if (chapter.value?.bookId) {
       volumes.value = await store.listVolumes(chapter.value.bookId)
+      bookChapters.value = await store.listChapters(chapter.value.bookId)
+      try {
+        const book = await store.getBook(chapter.value.bookId)
+        bookTitle.value = book?.title ?? ''
+      } catch {
+        bookTitle.value = ''
+      }
     }
     generation.setSegments(segments.value)
     // Only derive the picker values from the data on first load; after that the
     // user's own choice in the picker must survive reloads and regeneration.
     if (!selectionTouched.value) syncSelectionFromSegments()
+    syncActive()
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -614,10 +704,116 @@ async function exportBook(format: 'mp3' | 'wav') {
 async function startGeneration() {
   if (generation.running) return
   error.value = null
-  generation.setGenerationOptions(selectedEngineId.value || null, selectedEffort.value)
+  generation.setGenerationOptions(selectedEngineId.value, selectedEffort.value)
   await generation.start(chapterId.value, segments.value)
   await cacheAudioPaths()
+  queueNextChapterIfNeeded()
 }
+
+/**
+ * Queues the next chapter for background generation when the setting is on
+ * and the next chapter still has paragraphs without audio.
+ */
+async function queueNextChapterIfNeeded() {
+  const enabled = reading.settings.value.autoGenerateNextChapter === true
+  const next = nextChapterAfter(bookChapters.value, chapterId.value)
+  if (!enabled || !next) {
+    queuedNextChapterId.value = null
+    return
+  }
+  try {
+    const nextSegments = await store.listSegments(next.id)
+    const pending = nextSegments.filter(
+      (s) => s.status === 'pending' || s.status === 'error' || s.status === 'queued' || s.status === 'generating' || s.status === 'skipped',
+    ).length
+    const done = nextSegments.filter((s) => s.status === 'done').length
+    const should = shouldAutoGenerateNext({
+      enabled,
+      currentChapterId: chapterId.value,
+      nextChapterId: next.id,
+      nextPendingCount: pending,
+      nextDoneCount: done,
+      alreadyQueuedId: queuedNextChapterId.value,
+    })
+    if (should) {
+      queuedNextChapterId.value = next.id
+      logger.info('lips::autoplay', 'next chapter queued for auto generation', {
+        current: chapterId.value,
+        next: next.id,
+        pending,
+        done,
+      })
+    }
+  } catch (e) {
+    logger.warn('lips::autoplay', 'failed to inspect next chapter', { error: String(e) })
+  }
+}
+
+/**
+ * Auto generate next chapter: when the current chapter job finishes and a
+ * next chapter was queued, start generating it in the background (the
+ * generation notification shows its progress). It never goes further than one
+ * chapter ahead.
+ */
+async function runQueuedNextChapter() {
+  const nextId = queuedNextChapterId.value
+  if (!nextId) return
+  queuedNextChapterId.value = null
+  if (generation.running) return
+  try {
+    const nextSegments = await store.listSegments(nextId)
+    const pending = nextSegments.filter((s) => s.status !== 'done').length
+    if (pending === 0) return
+    logger.notice('lips::autoplay', 'starting auto generation of the next chapter', {
+      chapterId: nextId,
+      pending,
+    })
+    generation.setGenerationOptions(selectedEngineId.value, selectedEffort.value)
+    await generation.start(nextId, nextSegments)
+  } catch (e) {
+    logger.warn('lips::autoplay', 'auto generation of the next chapter failed', {
+      chapterId: nextId,
+      error: String(e),
+    })
+  }
+}
+
+watch(
+  () => generation.running,
+  (running, wasRunning) => {
+    if (!running && wasRunning) {
+      void runQueuedNextChapter()
+    }
+  },
+)
+
+/**
+ * Autoplay next chapter: when the queue ended (all ready paragraphs of this
+ * chapter were played) and the setting is on, open the next chapter and
+ * start it (generating first when auto generation is on and audio is missing).
+ */
+watch(
+  () => [player.endedWaitingForNext, generation.running] as const,
+  () => {
+    const next = nextChapterAfter(bookChapters.value, chapterId.value)
+    const should = shouldAutoplayNext({
+      enabled: reading.settings.value.autoplayNextChapter === true,
+      nextChapterId: next?.id ?? null,
+      endedWaitingForNext: player.endedWaitingForNext,
+      generationRunning: generation.running,
+      currentChapterId: chapterId.value,
+    })
+    if (!should || !next) return
+    logger.notice('lips::autoplay', 'moving to the next chapter', {
+      from: chapterId.value,
+      to: next.id,
+      title: next.title,
+    })
+    autoplayNotice.value = `Continuing to ${next.title}…`
+    player.endedWaitingForNext = false
+    void router.push({ name: 'chapter', params: { id: next.id }, query: { autoplay: '1' } })
+  },
+)
 
 async function stopGeneration() {
   await generation.stop()
@@ -751,6 +947,11 @@ async function resumeChapter() {
     playChapterFromStart()
     return
   }
+  // Restore the listening speed before playback starts: the current speed,
+  // else the speed remembered with this chapter's spot, else the saved one.
+  if (spot.speed && Math.abs(spot.speed - player.speed) > 0.001 && Math.abs(spot.speed - 1) > 0.001) {
+    player.setSpeed(spot.speed)
+  }
   await cacheAudioPaths()
   if (player.chapterId !== chapterId.value || !player.queue.some((t) => t.segmentId === spot.segmentId)) {
     player.fromSegments(segments.value, audioFiles.value, 0)
@@ -763,6 +964,13 @@ async function resumeChapter() {
     playChapterFromStart()
     return
   }
+  logger.info('lips::player', 'resume chapter', {
+    chapterId: chapterId.value,
+    segmentId: spot.segmentId,
+    positionMs: spot.positionMs,
+    speed: player.speed,
+    native: player.nativeMode,
+  })
   player.playAtPosition(track, (spot.positionMs ?? 0) / 1000)
 }
 
@@ -806,8 +1014,21 @@ function cancelRestart() {
 /** Resumes the last position of this chapter (never interrupts other audio). */
 async function maybeResume() {
   if (!isTauri()) return
+  const wantsResume = route.query.resume === '1'
+  if (wantsResume) {
+    // Deep link from the Library rail / Continue button: consume the flag so
+    // a reload does not jump again.
+    const query = { ...route.query }
+    delete query.resume
+    void router.replace({ query })
+  }
   const raw = sessionStorage.getItem('lips:resume')
   const spot = loadSpot(chapterId.value)
+  if (wantsResume && spot) {
+    await resumeChapter()
+    sessionStorage.removeItem('lips:resume')
+    return
+  }
   if (!player.current && spot) {
     await cacheAudioPaths()
     const seg = segments.value.find((s) => s.id === spot.segmentId && s.status === 'done')
@@ -853,11 +1074,14 @@ function scrollToSpot() {
 /** Saves where this chapter was last played (called continuously while playing). */
 function persistSpot() {
   const track = player.current
-  if (!track) return
+  // Without a playing track the store's position is stale (often 0): writing it
+  // would erase the saved spot, e.g. on app close before anything was played.
+  if (!track || !player.playing) return
   saveSpot(track.chapterId, {
     segmentId: track.segmentId,
     idx: track.idx,
     positionMs: Math.round(player.currentTime * 1000),
+    speed: player.speed,
     updatedAt: Date.now(),
   })
 }
@@ -938,6 +1162,7 @@ onMounted(async () => {
     player.fromSegments(segments.value, audioFiles.value, 0)
   }
   await maybeResume()
+  await handleAutoplayQuery()
   await nextTick()
   if (!player.current) scrollToSpot()
   // Remember the spot of this chapter while it plays.
@@ -997,9 +1222,33 @@ watch(
     <header class="flex flex-wrap items-start justify-between gap-4">
       <div class="min-w-0">
         <div class="eyebrow">Chapter</div>
-        <h1 class="font-display mt-1 truncate text-3xl font-semibold md:text-4xl">
-          {{ chapter?.title || 'Chapter' }}
-        </h1>
+        <RunningText
+          tag="h1"
+          :text="chapter?.title || 'Chapter'"
+          class="font-display mt-1 text-3xl font-semibold md:text-4xl"
+        />
+        <nav class="mt-1.5 flex flex-wrap items-center gap-1 text-xs text-text-muted" aria-label="Breadcrumb">
+          <button
+            class="press rounded-full px-1.5 py-0.5 hover:bg-surface-2 hover:text-text"
+            :class="active?.bookId === chapter?.bookId ? 'font-semibold text-marmalade-700 dark:text-marmalade-300' : ''"
+            @click="chapter ? router.push(`/book/${chapter.bookId}`) : router.push('/')"
+          >
+            {{ bookTitle || 'Novel' }}
+          </button>
+          <span aria-hidden="true">/</span>
+          <button
+            v-if="chapter?.bookId"
+            class="press rounded-full px-1.5 py-0.5 hover:bg-surface-2 hover:text-text"
+            :class="active?.volumeId === chapter?.volumeId && chapter?.volumeId ? 'font-semibold text-marmalade-700 dark:text-marmalade-300' : ''"
+            @click="router.push(`/book/${chapter?.bookId}`)"
+          >
+            {{ activeVolume ? `Volume ${activeVolume.idx + 1}` : 'No volume' }}
+          </button>
+          <span aria-hidden="true">/</span>
+          <span class="truncate rounded-full px-1.5 py-0.5 font-semibold text-marmalade-700 dark:text-marmalade-300">
+            Chapter {{ chapter ? chapter.idx + 1 : '' }}
+          </span>
+        </nav>
         <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
           <span class="chip chip-muted">{{ formatCount(segments.length, 'paragraph') }}</span>
           <span class="chip chip-success">{{ doneCount }} ready</span>
@@ -1197,6 +1446,13 @@ watch(
       >
         <Crosshair :size="18" :stroke-width="2" />
       </button>
+    </div>
+
+    <div
+      v-if="autoplayNotice"
+      class="mt-4 rounded-2xl border border-marmalade/50 bg-marmalade/10 p-3 text-sm"
+    >
+      {{ autoplayNotice }}
     </div>
 
     <div

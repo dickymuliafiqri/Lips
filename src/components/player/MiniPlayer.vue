@@ -47,7 +47,8 @@ function syncNative() {
   const now = Date.now()
   if (
     track &&
-    (track.segmentId !== lastSpotSegmentId || !player.playing || now - lastSpotSavedAt >= 2000)
+    player.playing &&
+    (track.segmentId !== lastSpotSegmentId || now - lastSpotSavedAt >= 2000)
   ) {
     lastSpotSavedAt = now
     lastSpotSegmentId = track.segmentId

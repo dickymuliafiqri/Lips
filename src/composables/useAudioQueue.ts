@@ -100,6 +100,12 @@ export function useAudioPlayer(ownElement = true) {
 
   function bind(el: HTMLAudioElement | null) {
     audio.value = el
+    player.registerSeek((seconds: number) => {
+      const target = audio.value
+      if (!target) return
+      target.currentTime = seconds
+      player.currentTime = seconds
+    })
     if (el) syncSource()
   }
 

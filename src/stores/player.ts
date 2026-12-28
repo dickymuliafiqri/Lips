@@ -15,8 +15,9 @@ import {
 import { logger } from '@/lib/logger'
 import type { Segment } from '@/lib/types'
 
-export interface PlayerTrack {
-  segmentId: string
+const SPEED_KEY = 'lips.player.speed'
+
+export interface PlayerTrack {  segmentId: string
   chapterId: string
   idx: number
   text: string
@@ -56,6 +57,20 @@ export const usePlayerStore = defineStore('player', () => {
    * on desktop the WebView <audio> element remains the backend.
    */
   const nativeMode = ref(false)
+  /** Seek function of the bound web <audio> element (registered by useAudioPlayer). */
+  let seekImpl: ((seconds: number) => void) | null = null
+
+  function registerSeek(fn: ((seconds: number) => void) | null) {
+    seekImpl = fn
+  }
+
+  function currentSeekFn(): ((seconds: number) => void) | undefined {
+    return seekImpl ?? undefined
+  }
+
+  function isSpeedDefault(value: number | null | undefined): boolean {
+    return value === undefined || value === null || Math.abs(value - 1) < 0.001
+  }
 
   function native(): boolean {
     return nativeMode.value && isNativePlayerAvailable()
@@ -173,9 +188,18 @@ export const usePlayerStore = defineStore('player', () => {
     if (native()) nativePlayAt(nextIndex)
   }
 
-  /** Starts playing a track at an optional position (seconds). */
-  function playAtPosition(track: PlayerTrack, seconds: number) {
+  /**
+   * Starts playing a track at an optional position (seconds).
+   *
+   * Web backend: when the same track is already the current one, the
+   * <audio> element is not reloaded, so `loadedmetadata` never fires again and
+   * a pending seek would be lost. Seeking through the bound element (via
+   * `seekFn`, registered by useAudioPlayer) handles that case; otherwise the
+   * pending seek is picked up on the next loadedmetadata.
+   */
+  function playAtPosition(track: PlayerTrack, seconds: number, seekFn?: (seconds: number) => void) {
     endedWaitingForNext.value = false
+    const wasCurrent = current.value?.segmentId === track.segmentId
     const found = queue.value.findIndex((t) => t.segmentId === track.segmentId)
     if (found < 0) {
       queue.value = [...queue.value, track].sort((a, b) => a.idx - b.idx)
@@ -190,7 +214,19 @@ export const usePlayerStore = defineStore('player', () => {
       mirrorQueueToNative(false)
       nativePlayAt(index.value)
       nativeSeekTo(Math.round(seconds * 1000))
+    } else if (wasCurrent) {
+      const seek = seekFn ?? currentSeekFn()
+      if (seek) {
+        seek(seconds)
+        pendingSeek.value = null
+      }
     }
+    logger.info('lips::player', 'play at position', {
+      segmentId: track.segmentId,
+      seconds,
+      wasCurrent,
+      native: native(),
+    })
   }
 
   function consumePendingSeek(): number | null {
@@ -261,12 +297,47 @@ export const usePlayerStore = defineStore('player', () => {
     currentTime.value = state.positionMs / 1000
     duration.value = state.durationMs / 1000
     playing.value = state.isPlaying
-    speed.value = state.speed || 1
-    if (state.isPlaying) endedWaitingForNext.value = false
+    // The native service starts at 1x after a process restart, so a "1" from
+    // it must not wipe a speed the user restored from the saved state.
+    if (!isSpeedDefault(state.speed)) speed.value = state.speed
+    if (state.isPlaying) {
+      endedWaitingForNext.value = false
+    } else if (
+      // Native queue ended: last track, not playing, position at the end.
+      // (The web backend learns this from the <audio> ended event.)
+      at >= 0 &&
+      at === queue.value.length - 1 &&
+      state.durationMs > 0 &&
+      state.positionMs >= state.durationMs - 500
+    ) {
+      endedWaitingForNext.value = true
+    }
   }
   function setSpeed(value: number) {
     speed.value = Math.min(2.5, Math.max(0.5, value))
     if (native()) nativeSetSpeed(speed.value)
+    persistSpeed(speed.value)
+  }
+
+  /** Speed survives app restarts (the DB playback state may be older). */
+  function persistSpeed(value: number) {
+    try {
+      localStorage.setItem(SPEED_KEY, String(value))
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function restoreSpeed(): number {
+    try {
+      const stored = Number(localStorage.getItem(SPEED_KEY))
+      if (Number.isFinite(stored) && stored >= 0.5 && stored <= 2.5) {
+        setSpeed(stored)
+      }
+    } catch {
+      /* ignore */
+    }
+    return speed.value
   }
 
   function clear() {
@@ -295,6 +366,8 @@ export const usePlayerStore = defineStore('player', () => {
     nativeMode,
     setNativeMode,
     syncFromNative,
+    registerSeek,
+    restoreSpeed,
     hasNext,
     hasPrev,
     progressPercent,

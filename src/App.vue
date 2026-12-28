@@ -10,14 +10,19 @@ import { useUpdateStore } from '@/stores/update'
 import { isNativePlayerAvailable } from '@/lib/nativePlayer'
 import { loadSpots } from '@/lib/spots'
 import { flush, logger } from '@/lib/logger'
+import { loadReadingSettings } from '@/composables/useSettings'
 
 const route = useRoute()
 const router = useRouter()
 const update = useUpdateStore()
 
-onMounted(() => {
-  void loadSpots()
+onMounted(async () => {
+  await loadSpots()
   const player = usePlayerStore()
+  // Reading settings (incl. the default speed) must be in place before a
+  // playback session starts.
+  await loadReadingSettings()
+  player.restoreSpeed()
   // The native bridge is injected by MainActivity shortly after start;
   // poll briefly until it appears, then switch playback to the native backend.
   let attempts = 0
@@ -116,7 +121,7 @@ function tapLogo() {
       </div>
 
       <div class="mt-auto px-3 pt-6 text-[11px] leading-relaxed text-text-muted">
-        v0.1.3<br />The files stay on your phone.
+        v0.1.4<br />The files stay on your phone.
       </div>
     </aside>
 

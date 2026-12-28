@@ -364,10 +364,45 @@ body {
   animation: rise 260ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 
+/* Running text: a single line that scrolls back and forth when it overflows,
+   so long titles stay fully readable. Distance/duration come from
+   RunningText.vue as CSS custom properties. */
+.running-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.running-text-inner {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.running-text.is-running .running-text-inner {
+  animation: running-text var(--running-duration, 8s) ease-in-out infinite alternate;
+}
+
+@keyframes running-text {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(calc(-1 * var(--running-distance, 0px)));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rise,
   .press {
     animation: none;
     transition: none;
+  }
+  .running-text.is-running .running-text-inner {
+    animation: none;
+  }
+  .running-text {
+    text-overflow: ellipsis;
   }
 }
