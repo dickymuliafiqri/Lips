@@ -76,6 +76,9 @@ export const usePlayerStore = defineStore('player', () => {
     return nativeMode.value && isNativePlayerAvailable()
   }
 
+  /** Previous native playing state, to detect a real track end. */
+  let nativeWasPlaying = false
+
   function setNativeMode(value: boolean) {
     nativeMode.value = value
   }
@@ -296,6 +299,8 @@ export const usePlayerStore = defineStore('player', () => {
     if (at >= 0) index.value = at
     currentTime.value = state.positionMs / 1000
     duration.value = state.durationMs / 1000
+    const wasPlaying = nativeWasPlaying
+    nativeWasPlaying = state.isPlaying
     playing.value = state.isPlaying
     // The native service starts at 1x after a process restart, so a "1" from
     // it must not wipe a speed the user restored from the saved state.
@@ -303,10 +308,14 @@ export const usePlayerStore = defineStore('player', () => {
     if (state.isPlaying) {
       endedWaitingForNext.value = false
     } else if (
-      // Native queue ended: last track, not playing, position at the end.
-      // (The web backend learns this from the <audio> ended event.)
+      // Native queue ended: the track that was really playing just stopped at
+      // the end of the last queue item. Requiring a playing -> stopped
+      // transition avoids reacting to stale state right after a queue swap
+      // (which used to chain into the next chapter without playing anything).
+      wasPlaying &&
       at >= 0 &&
       at === queue.value.length - 1 &&
+      queue.value[at]?.segmentId === state.trackId &&
       state.durationMs > 0 &&
       state.positionMs >= state.durationMs - 500
     ) {

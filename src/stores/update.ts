@@ -169,6 +169,11 @@ export const useUpdateStore = defineStore('update', () => {
   function openDialog() {
     dialogOpen.value = true
     markNotified()
+    // The dialog must never open with stale/empty info ("v → v"): check now
+    // when nothing was checked yet or the last check failed.
+    if (!info.value || status.value === 'idle' || status.value === 'error') {
+      void check()
+    }
   }
 
   function closeDialog() {

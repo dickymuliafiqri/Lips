@@ -383,12 +383,23 @@ watch(
   () => syncActive(),
 )
 
-/** Consumes `?autoplay=1` (set by autoplay next chapter) once. */
-async function handleAutoplayQuery() {
+/** Consumes `?autoplay=1` / `?resume=1` once (also after in-app navigation). */
+async function handleChapterQuery() {
+  if (route.query.resume === '1') {
+    const spot = loadSpot(chapterId.value)
+    const query = { ...route.query }
+    delete query.resume
+    void router.replace({ query })
+    if (spot) {
+      await resumeChapter()
+      return
+    }
+  }
   if (route.query.autoplay !== '1') return
   const query = { ...route.query }
   delete query.autoplay
   void router.replace({ query })
+  player.endedWaitingForNext = false
   const autoGenerate = reading.settings.value.autoGenerateNextChapter === true
   const ready = segments.value.some((s) => s.status === 'done')
   const pending = segments.value.filter((s) => s.status !== 'done').length
@@ -403,6 +414,13 @@ async function handleAutoplayQuery() {
   if (ready) {
     logger.info('lips::autoplay', 'autoplaying the chapter', { chapterId: chapterId.value })
     playChapterFromStart()
+  } else {
+    // Nothing to play yet: stay on the chapter instead of chaining further.
+    logger.info('lips::autoplay', 'autoplay stopped: chapter has no ready audio', {
+      chapterId: chapterId.value,
+      pending,
+    })
+    autoplayNotice.value = 'Autoplay stopped: this chapter has no audio yet.'
   }
 }
 
@@ -1014,21 +1032,8 @@ function cancelRestart() {
 /** Resumes the last position of this chapter (never interrupts other audio). */
 async function maybeResume() {
   if (!isTauri()) return
-  const wantsResume = route.query.resume === '1'
-  if (wantsResume) {
-    // Deep link from the Library rail / Continue button: consume the flag so
-    // a reload does not jump again.
-    const query = { ...route.query }
-    delete query.resume
-    void router.replace({ query })
-  }
   const raw = sessionStorage.getItem('lips:resume')
   const spot = loadSpot(chapterId.value)
-  if (wantsResume && spot) {
-    await resumeChapter()
-    sessionStorage.removeItem('lips:resume')
-    return
-  }
   if (!player.current && spot) {
     await cacheAudioPaths()
     const seg = segments.value.find((s) => s.id === spot.segmentId && s.status === 'done')
@@ -1162,7 +1167,7 @@ onMounted(async () => {
     player.fromSegments(segments.value, audioFiles.value, 0)
   }
   await maybeResume()
-  await handleAutoplayQuery()
+  await handleChapterQuery()
   await nextTick()
   if (!player.current) scrollToSpot()
   // Remember the spot of this chapter while it plays.
@@ -1192,8 +1197,16 @@ watch(chapterId, async () => {
   audioFiles.value = {}
   for (const key of Object.keys(expanded)) delete expanded[key]
   resetSelectionSync()
+  // A chapter change must never inherit the "queue ended" flag of the
+  // previous chapter: that used to chain into the next chapters without
+  // playing anything.
+  player.endedWaitingForNext = false
   await load()
   await cacheAudioPaths()
+  if (!player.current) {
+    player.fromSegments(segments.value, audioFiles.value, 0)
+  }
+  await handleChapterQuery()
   await nextTick()
   if (!player.current) scrollToSpot()
 })
