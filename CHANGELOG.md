@@ -25,6 +25,14 @@ the machine-generated release log.
 
 
 
+
+
+## [v0.1.6] - 2026-12-29
+
+### Added
+
+- stay-awake button, reliable autoplay with playback after generation, scroll to last heard (`c2b3e3a`)
+
 ## [v0.1.5] - 2026-12-28
 
 ### Fixed
