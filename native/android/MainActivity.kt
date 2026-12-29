@@ -9,6 +9,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
@@ -126,6 +127,36 @@ class MainActivity : TauriActivity() {
   fun installApk(path: String): String = UpdateInstaller.install(this, path)
 
   fun canInstallApk(): Boolean = UpdateInstaller.canInstall(this)
+
+  // ---------- stay awake (screen on while the app is in front) ----------
+
+  /**
+   * Keeps the screen on while Lips is in the foreground (FLAG_KEEP_SCREEN_ON
+   * on the activity window). The flag is cleared when disabled or when the
+   * activity is destroyed, so it never outlives the app.
+   */
+  fun setStayAwake(enabled: Boolean): Boolean {
+    try {
+      if (enabled) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      } else {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      }
+      LipsLog.log(this, "info", "lips::activity", "stay awake changed", mapOf("enabled" to enabled))
+      return enabled
+    } catch (e: Exception) {
+      LipsLog.log(this, "warn", "lips::activity", "stay awake failed", mapOf("error" to e.toString()))
+      return false
+    }
+  }
+
+  fun isStayAwake(): Boolean {
+    return try {
+      (window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+    } catch (_: Exception) {
+      false
+    }
+  }
 
   fun getGenerationProgress(): String {
     val progress = LipsGenerationService.lastProgress
@@ -283,6 +314,12 @@ class NativeBridge(private val activity: MainActivity) {
 
   @JavascriptInterface
   fun canInstallApk(): Boolean = activity.canInstallApk()
+
+  @JavascriptInterface
+  fun setStayAwake(enabled: Boolean): Boolean = activity.setStayAwake(enabled)
+
+  @JavascriptInterface
+  fun isStayAwake(): Boolean = activity.isStayAwake()
 
   @JavascriptInterface
   fun log(level: String, target: String, message: String, contextJson: String?) {

@@ -22,6 +22,8 @@ import {
   Library,
   Crosshair,
   ArrowUp,
+  Moon,
+  Sun,
   Pencil,
   Trash2,
   Plus,
@@ -42,6 +44,7 @@ import { clearSpot, loadSpot, loadSpots, saveSpot, wouldRestart, type ChapterSpo
 import { nativeStartKeepAlive, nativeStopKeepAlive } from '@/lib/nativePlayer'
 import { setActive, patchActive, useActive } from '@/lib/activity'
 import { nextChapterAfter, shouldAutoplayNext, shouldAutoGenerateNext } from '@/lib/autoplay'
+import { useStayAwake } from '@/lib/stayAwake'
 import { useReadingSettings } from '@/composables/useSettings'
 import type { Chapter, Segment, SegmentEffort, SegmentStatus, Volume } from '@/lib/types'
 
@@ -57,9 +60,12 @@ const chapter = ref<Chapter | null>(null)
 const bookTitle = ref('')
 const bookChapters = ref<Chapter[]>([])
 const reading = useReadingSettings()
+const { stayAwakeEnabled, toggleStayAwake, releaseStayAwake } = useStayAwake()
 const autoplayNotice = ref<string | null>(null)
 /** Chapter queued by "auto generate next chapter" (started when the current job ends). */
 const queuedNextChapterId = ref<string | null>(null)
+/** When true, playback starts as soon as the chapter's generation finishes. */
+const playWhenReady = ref(false)
 const bookId = computed(() => chapter.value?.bookId ?? '')
 const exporting = ref<string | null>(null)
 const exportResult = ref<string | null>(null)
@@ -408,6 +414,8 @@ async function handleChapterQuery() {
       chapterId: chapterId.value,
       pending,
     })
+    // Start playing as soon as the generation job ends.
+    playWhenReady.value = true
     await startGeneration()
     return
   }
@@ -797,11 +805,25 @@ async function runQueuedNextChapter() {
 }
 
 watch(
-  () => generation.running,
-  (running, wasRunning) => {
-    if (!running && wasRunning) {
-      void runQueuedNextChapter()
+  () => generation.jobFinished,
+  () => {
+    const finishedChapter = generation.lastFinishedChapterId
+    if (finishedChapter !== chapterId.value) return
+    // 1. Autoplay: if the chapter was opened by autoplay and had to be
+    //    generated first, play it now.
+    if (playWhenReady.value) {
+      playWhenReady.value = false
+      void cacheAudioPaths().then(() => {
+        if (segments.value.some((s) => s.status === 'done')) {
+          logger.info('lips::autoplay', 'generation finished, starting playback', {
+            chapterId: chapterId.value,
+          })
+          playChapterFromStart()
+        }
+      })
     }
+    // 2. Auto generate next chapter (queued when this one started).
+    void runQueuedNextChapter()
   },
 )
 
@@ -810,27 +832,29 @@ watch(
  * chapter were played) and the setting is on, open the next chapter and
  * start it (generating first when auto generation is on and audio is missing).
  */
+function evaluateAutoplay() {
+  const next = nextChapterAfter(bookChapters.value, chapterId.value)
+  const should = shouldAutoplayNext({
+    enabled: reading.settings.value.autoplayNextChapter === true,
+    nextChapterId: next?.id ?? null,
+    endedWaitingForNext: player.endedWaitingForNext,
+    generationRunning: generation.running,
+    currentChapterId: chapterId.value,
+  })
+  if (!should || !next) return
+  logger.notice('lips::autoplay', 'moving to the next chapter', {
+    from: chapterId.value,
+    to: next.id,
+    title: next.title,
+  })
+  autoplayNotice.value = `Continuing to ${next.title}…`
+  player.endedWaitingForNext = false
+  void router.push({ name: 'chapter', params: { id: next.id }, query: { autoplay: '1' } })
+}
+
 watch(
-  () => [player.endedWaitingForNext, generation.running] as const,
-  () => {
-    const next = nextChapterAfter(bookChapters.value, chapterId.value)
-    const should = shouldAutoplayNext({
-      enabled: reading.settings.value.autoplayNextChapter === true,
-      nextChapterId: next?.id ?? null,
-      endedWaitingForNext: player.endedWaitingForNext,
-      generationRunning: generation.running,
-      currentChapterId: chapterId.value,
-    })
-    if (!should || !next) return
-    logger.notice('lips::autoplay', 'moving to the next chapter', {
-      from: chapterId.value,
-      to: next.id,
-      title: next.title,
-    })
-    autoplayNotice.value = `Continuing to ${next.title}…`
-    player.endedWaitingForNext = false
-    void router.push({ name: 'chapter', params: { id: next.id }, query: { autoplay: '1' } })
-  },
+  () => [player.endedWaitingForNext, generation.running, generation.jobFinished] as const,
+  () => evaluateAutoplay(),
 )
 
 async function stopGeneration() {
@@ -1192,6 +1216,7 @@ onBeforeUnmount(() => {
   if (scrollTimer) window.clearTimeout(scrollTimer)
   if (spotTimer) window.clearInterval(spotTimer)
   persistSpot()
+  void releaseStayAwake()
 })
 watch(chapterId, async () => {
   audioFiles.value = {}
@@ -1458,6 +1483,21 @@ watch(
         @click="toggleFollow"
       >
         <Crosshair :size="18" :stroke-width="2" />
+      </button>
+      <button
+        class="press flex h-11 w-11 items-center justify-center rounded-full shadow-lg"
+        :class="
+          stayAwakeEnabled
+            ? 'bg-marmalade text-accent-contrast'
+            : 'bg-surface text-text-muted border border-border hover:text-text'
+        "
+        :aria-pressed="stayAwakeEnabled"
+        :title="stayAwakeEnabled ? 'Screen stays on while reading. Tap to allow it to sleep again.' : 'Keep the screen on while reading'"
+        aria-label="Toggle stay awake"
+        @click="toggleStayAwake"
+      >
+        <Sun v-if="stayAwakeEnabled" :size="18" :stroke-width="2" />
+        <Moon v-else :size="18" :stroke-width="2" />
       </button>
     </div>
 

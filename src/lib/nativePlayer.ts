@@ -24,6 +24,8 @@ export interface NativePlayerState {
   durationMs: number
   speed: number
   queueSize: number
+  /** True when the native queue played its last track to the end. */
+  endedWaiting?: boolean
 }
 
 interface LipsNativeBridge {

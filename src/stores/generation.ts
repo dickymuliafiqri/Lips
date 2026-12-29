@@ -31,6 +31,19 @@ export const useGenerationStore = defineStore('generation', () => {
   const lastError = ref<string | null>(null)
   const segments = ref<Segment[]>([])
   const player = usePlayerStore()
+  /**
+   * Increments every time a chapter generation job ends (done, stopped or
+   * failed) with the id of that chapter. Views watch it to run follow-up work
+   * (autoplay, auto generate) exactly once per finished job instead of racing
+   * against `running`.
+   */
+  const jobFinished = ref(0)
+  const lastFinishedChapterId = ref<string | null>(null)
+
+  function markJobFinished(chapter: string | null) {
+    lastFinishedChapterId.value = chapter
+    jobFinished.value += 1
+  }
   /** Picker values applied to every not-yet-made paragraph by the job. */
   const generationEngineId = ref<string | null>(null)
   const generationEffort = ref<string | null>(null)
@@ -100,6 +113,7 @@ export const useGenerationStore = defineStore('generation', () => {
             currentSegmentId.value = null
             nativeSetGenerationChapter('')
             await reloadSegments()
+            markJobFinished(chapterId.value)
           }
         } catch {
           /* backend busy: keep polling */
@@ -170,6 +184,7 @@ export const useGenerationStore = defineStore('generation', () => {
       nativeSetGenerationChapter('')
       if (event.payload.error) lastError.value = event.payload.error
       void reloadSegments()
+      markJobFinished(event.payload.chapterId)
     })
     unlistenDone = await listen<SegmentDone>('segment-done', (event) => {
       applyDone(event.payload)
@@ -281,6 +296,8 @@ export const useGenerationStore = defineStore('generation', () => {
     currentSegmentId,
     lastError,
     segments,
+    jobFinished,
+    lastFinishedChapterId,
     progress,
     setSegments,
     setGenerationOptions,

@@ -487,6 +487,7 @@ object NativePlayerManager {
     obj.put("durationMs", snapDurationMs)
     obj.put("speed", speed.toDouble())
     obj.put("queueSize", queue.size)
+    obj.put("endedWaiting", endedWaiting)
     return obj.toString()
   }
 

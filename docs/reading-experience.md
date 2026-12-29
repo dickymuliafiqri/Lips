@@ -228,3 +228,6 @@ tests/running-text.test.mjs         (new)
 2. (done) Activity record + markers (C) and last-heard markers (D).
 3. (done) Recent listening backend + Library rail + `?resume=1` deep link (E).
 4. (done) Native ended detection + autoplay (F) and auto generate (G) with settings.
+5. (done) Follow-ups: autoplay reliability (authoritative native `endedWaiting`
+   flag, job-finished signal, playback after generating the next chapter) and
+   auto scroll to the last heard volume/chapter on the novel page.

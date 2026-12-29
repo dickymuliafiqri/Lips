@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { ArrowLeft, AudioLines, BookText, ChevronDown, FileUp, FolderPlus, Pencil, Play, Plus, Trash2, Upload, X } from 'lucide-vue-next'
@@ -88,6 +88,41 @@ function toggleVolume(key: string) {
   writeExpanded(bookId.value, expandedVolumes.value)
 }
 
+/**
+ * Opens the volume/chapter that was heard last and scrolls to it, so a long
+ * book does not have to be scrolled by hand. Runs once per book load, and
+ * never fights a volume the user toggled meanwhile.
+ */
+async function revealLastHeard() {
+  const candidates = chapters.value
+    .map((chapter) => ({ chapter, spot: chapterSpot(chapter.id) }))
+    .filter((entry): entry is { chapter: Chapter; spot: NonNullable<ReturnType<typeof chapterSpot>> } =>
+      entry.spot !== null,
+    )
+    .sort((a, b) => b.spot.updatedAt - a.spot.updatedAt)
+  const latest = candidates[0]
+  if (!latest) return
+  const volumeKey = latest.chapter.volumeId ?? UNFILED_KEY
+  if (volumeKey !== UNFILED_KEY) {
+    expandedVolumes.value = { ...expandedVolumes.value, [volumeKey]: true }
+    writeExpanded(bookId.value, expandedVolumes.value)
+  } else {
+    expandedVolumes.value = { ...expandedVolumes.value, [UNFILED_KEY]: true }
+    writeExpanded(bookId.value, expandedVolumes.value)
+  }
+  await nextTick()
+  const el = document.querySelector<HTMLElement>(`[data-chapter-id="${latest.chapter.id}"]`)
+  if (!el) return
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  el.classList.add('ring-2', 'ring-marmalade')
+  window.setTimeout(() => el.classList.remove('ring-2', 'ring-marmalade'), 2500)
+  logger.info('lips::ui', 'scrolled to the last heard chapter', {
+    chapterId: latest.chapter.id,
+    volumeId: latest.chapter.volumeId,
+    updatedAt: latest.spot.updatedAt,
+  })
+}
+
 const splitResult = computed(() => splitParagraphs(form.value.text))
 const canSave = computed(() => form.value.title.trim().length > 0 && splitResult.value.length > 0)
 
@@ -114,6 +149,8 @@ async function load() {
     volumes.value = await store.listVolumes(bookId.value)
     chapters.value = await store.listChapters(bookId.value)
     syncExpanded()
+    await nextTick()
+    await revealLastHeard()
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -467,7 +504,7 @@ function chaptersOf(volumeId: string): Chapter[] {
           :id="`volume-${volume.id}-chapters`"
           class="mt-3 flex flex-col gap-3"
         >
-          <li v-for="chapter in chaptersOf(volume.id)" :key="chapter.id">
+          <li v-for="chapter in chaptersOf(volume.id)" :key="chapter.id" :data-chapter-id="chapter.id">
             <div
               class="card press group flex items-stretch gap-1 p-2 hover:border-marmalade/60 hover:shadow-sm"
               :class="isActiveChapter(chapter.id) ? '!border-marmalade' : ''"
@@ -551,7 +588,7 @@ function chaptersOf(volumeId: string): Chapter[] {
           </button>
         </h2>
         <ol v-if="isExpanded(UNFILED_KEY)" id="unfiled-chapters" class="mt-3 flex flex-col gap-3">
-          <li v-for="chapter in chaptersOf('')" :key="chapter.id">
+          <li v-for="chapter in chaptersOf('')" :key="chapter.id" :data-chapter-id="chapter.id">
             <div class="card press group flex items-stretch gap-1 p-2 hover:border-marmalade/60 hover:shadow-sm">
               <button
                 class="flex min-w-0 flex-1 items-center gap-4 p-2 text-left"

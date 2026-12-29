@@ -307,11 +307,13 @@ export const usePlayerStore = defineStore('player', () => {
     if (!isSpeedDefault(state.speed)) speed.value = state.speed
     if (state.isPlaying) {
       endedWaitingForNext.value = false
+    } else if (state.endedWaiting === true) {
+      // Authoritative signal from the native service: the queue played its
+      // last track to the end (works even if a poll missed the transition).
+      endedWaitingForNext.value = true
     } else if (
-      // Native queue ended: the track that was really playing just stopped at
-      // the end of the last queue item. Requiring a playing -> stopped
-      // transition avoids reacting to stale state right after a queue swap
-      // (which used to chain into the next chapter without playing anything).
+      // Fallback for older bridges without `endedWaiting`: the track that was
+      // really playing just stopped at the end of the last queue item.
       wasPlaying &&
       at >= 0 &&
       at === queue.value.length - 1 &&
